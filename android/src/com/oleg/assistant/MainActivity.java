@@ -5,10 +5,16 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -60,6 +66,13 @@ public class MainActivity extends Activity {
     private boolean awaitingTtsStart = false;
     private String pendingSpeechText = null;
 
+    // Local barge-in detector: hears the user over the TTS voice and stops playback immediately.
+    private AudioRecord bargeRecord;
+    private Thread bargeThread;
+    private volatile boolean bargeRunning = false;
+    private AudioManager audioManager;
+    private boolean scoOn = false;
+
     // Silence auto-stop state for main voice input
     private boolean speechHeard = false;
     private boolean mainEnding = false;
@@ -96,6 +109,7 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         initTts();
         initSpeech();
 
@@ -104,6 +118,85 @@ public class MainActivity extends Activity {
         }
 
         web.loadUrl("file:///android_asset/index.html");
+    }
+
+    // ---------- Bluetooth headset / Ray-Ban Meta routing ----------
+
+    private boolean hasBluetoothAudio() {
+        if (audioManager == null) return false;
+        try {
+            for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return true;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    private void logAudioDevices(String tag) {
+        if (audioManager == null) return;
+        try {
+            StringBuilder out = new StringBuilder();
+            for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                out.append(d.getType()).append(':').append(d.getProductName()).append(' ');
+            }
+            StringBuilder in = new StringBuilder();
+            for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                in.append(d.getType()).append(':').append(d.getProductName()).append(' ');
+            }
+            Log.i("OlegTTS", tag + " out=[" + out.toString().trim() + "] in=[" + in.toString().trim()
+                    + "] mode=" + audioManager.getMode() + " scoOn=" + audioManager.isBluetoothScoOn());
+        } catch (Exception ignored) { }
+    }
+
+    private void beginVoiceAudio() {
+        if (audioManager == null || scoOn) return;
+        if (!hasBluetoothAudio()) return;
+        try {
+            logAudioDevices("audio before bt");
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo sco = null;
+                for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { sco = d; break; }
+                }
+                if (sco != null) {
+                    boolean ok = audioManager.setCommunicationDevice(sco);
+                    Log.i("OlegTTS", "setCommunicationDevice sco=" + ok);
+                } else {
+                    audioManager.startBluetoothSco();
+                    audioManager.setBluetoothScoOn(true);
+                }
+            } else {
+                audioManager.startBluetoothSco();
+                audioManager.setBluetoothScoOn(true);
+            }
+            scoOn = true;
+            Log.i("OlegTTS", "voice audio -> bluetooth headset");
+        } catch (Exception e) {
+            Log.i("OlegTTS", "beginVoiceAudio err " + e);
+        }
+    }
+
+    private void endVoiceAudio() {
+        if (audioManager == null || !scoOn) return;
+        scoOn = false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice();
+            } else {
+                audioManager.stopBluetoothSco();
+                audioManager.setBluetoothScoOn(false);
+            }
+            audioManager.setMode(AudioManager.MODE_NORMAL);
+            Log.i("OlegTTS", "voice audio -> phone");
+        } catch (Exception e) {
+            Log.i("OlegTTS", "endVoiceAudio err " + e);
+        }
+    }
+
+    private void maybeEndVoiceAudio() {
+        if (listenMode == MODE_IDLE && !ttsSpeaking && !awaitingTtsStart) endVoiceAudio();
     }
 
     // ---------- TTS ----------
@@ -194,6 +287,7 @@ public class MainActivity extends Activity {
     private void onTtsEnded(String id) {
         if (activeUtteranceId == null || id == null || !activeUtteranceId.equals(id)) return;
         Log.i("OlegTTS", "ended " + id);
+        stopBargeIn();
         ttsSpeaking = false;
         awaitingTtsStart = false;
         pendingSpeechText = null;
@@ -205,9 +299,11 @@ public class MainActivity extends Activity {
             listenMode = MODE_IDLE;
             try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
         }
+        maybeEndVoiceAudio();
     }
 
     private void stopTtsSpeech() {
+        stopBargeIn();
         ttsSpeaking = false;
         awaitingTtsStart = false;
         pendingSpeechText = null;
@@ -215,6 +311,7 @@ public class MainActivity extends Activity {
         activeUtteranceId = null;
         activeSpeechNorm = "";
         try { if (tts != null) tts.stop(); } catch (Exception ignored) { }
+        maybeEndVoiceAudio();
     }
 
     private void cancelPendingTts() {
@@ -233,6 +330,8 @@ public class MainActivity extends Activity {
         pendingSpeechText = null;
         try {
             Log.i("OlegTTS", "ttsBeginSpeak " + id);
+            beginVoiceAudio();
+            startBargeIn();
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
         } catch (Exception e) {
             Log.i("OlegTTS", "tts speak error " + e);
@@ -240,6 +339,101 @@ public class MainActivity extends Activity {
             cancelStopRestart();
             listenMode = MODE_IDLE;
             try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
+        }
+    }
+
+    // ---------- Local barge-in via microphone level ----------
+
+    private void startBargeIn() {
+        stopBargeIn();
+        try {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
+            int minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) minBuf = 3200;
+            bargeRecord = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 6400));
+            if (bargeRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+                Log.i("OlegTTS", "barge init failed state=" + bargeRecord.getState());
+                try { bargeRecord.release(); } catch (Exception ignored) { }
+                bargeRecord = null;
+                return;
+            }
+            bargeRunning = true;
+            bargeRecord.startRecording();
+            Log.i("OlegTTS", "barge start state=" + bargeRecord.getRecordingState());
+            bargeThread = new Thread(this::bargeLoop, "oleg-barge");
+            bargeThread.start();
+        } catch (Exception e) {
+            Log.i("OlegTTS", "barge start err " + e);
+            stopBargeIn();
+        }
+    }
+
+    private void stopBargeIn() {
+        bargeRunning = false;
+        AudioRecord rec = bargeRecord;
+        if (rec != null) {
+            try { rec.stop(); } catch (Exception ignored) { }
+        }
+        Thread t = bargeThread;
+        bargeThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            try { t.join(250); } catch (Exception ignored) { }
+        }
+        if (rec != null) {
+            try { rec.release(); } catch (Exception ignored) { }
+        }
+        bargeRecord = null;
+    }
+
+    private void bargeLoop() {
+        short[] buf = new short[320]; // 20 ms at 16 kHz
+        double fast = 0.0, slow = 0.0;
+        int warm = 0, hot = 0;
+        long lastLog = 0;
+        AudioRecord rec = bargeRecord;
+        if (rec == null) return;
+        while (bargeRunning) {
+            int n;
+            try { n = rec.read(buf, 0, buf.length); } catch (Exception e) { break; }
+            if (n <= 0) {
+                if (n < 0) break;
+                continue;
+            }
+            double sum = 0.0;
+            for (int i = 0; i < n; i++) {
+                double v = buf[i] / 32768.0;
+                sum += v * v;
+            }
+            double rms = Math.sqrt(sum / n);
+            if (warm < 25) {
+                // ~0.5 s warm-up: learn the echo level of the TTS voice.
+                slow = (warm == 0) ? rms : slow * 0.8 + rms * 0.2;
+                fast = (warm == 0) ? rms : fast * 0.7 + rms * 0.3;
+                warm++;
+            } else {
+                fast = fast * 0.72 + rms * 0.28;
+                double threshold = slow * 1.8 + 0.012;
+                if (fast > threshold && rms > slow * 1.35) {
+                    hot++;
+                } else {
+                    hot = Math.max(0, hot - 1);
+                }
+                if (hot == 0) slow = slow * 0.985 + rms * 0.015;
+                if (hot >= 8) {
+                    Log.i("OlegTTS", "barge trigger rms=" + Math.round(rms * 1000) + " fast=" + Math.round(fast * 1000) + " slow=" + Math.round(slow * 1000));
+                    runOnUiThread(() -> {
+                        if (ttsSpeaking || awaitingTtsStart) handleVoiceStop();
+                    });
+                    break;
+                }
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastLog >= 350) {
+                lastLog = now;
+                Log.i("OlegTTS", "rms=" + Math.round(rms * 1000) + " fast=" + Math.round(fast * 1000)
+                        + " slow=" + Math.round(slow * 1000) + " hot=" + hot + " n=" + n);
+            }
         }
     }
 
@@ -302,6 +496,7 @@ public class MainActivity extends Activity {
                     if (mode != MODE_MAIN) return;
                     stopSilenceWatch();
                     listenMode = MODE_IDLE;
+                    maybeEndVoiceAudio();
                     String msg;
                     if (error == SpeechRecognizer.ERROR_NO_MATCH) msg = "Не расслышал, попробуйте ещё раз";
                     else if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) msg = "Не дождался речи";
@@ -328,6 +523,7 @@ public class MainActivity extends Activity {
                     if (mode != MODE_MAIN) return;
                     stopSilenceWatch();
                     listenMode = MODE_IDLE;
+                    maybeEndVoiceAudio();
                     if (list != null && !list.isEmpty()) {
                         js("window.onVoiceResult(" + JSONObject.quote(list.get(0)) + ")");
                     } else {
@@ -371,6 +567,7 @@ public class MainActivity extends Activity {
         }
         listenMode = mode;
         Log.i("OlegTTS", "startListening mode=" + mode);
+        if (mode == MODE_MAIN || mode == MODE_STOP) beginVoiceAudio();
         if (mode == MODE_MAIN) {
             voiceSeq++;
             speechHeard = false;
@@ -396,9 +593,11 @@ public class MainActivity extends Activity {
             return;
         }
         listenMode = MODE_IDLE;
+        if (delayMs <= 0 && hasBluetoothAudio()) delayMs = 700; // let Bluetooth SCO connect before recording
+        final long d = delayMs;
         handler.postDelayed(() -> {
             if (listenMode == MODE_IDLE) startRecognizer(MODE_MAIN);
-        }, delayMs);
+        }, d);
     }
 
     // ---------- 2-second silence auto-stop ----------
@@ -466,6 +665,7 @@ public class MainActivity extends Activity {
         boolean wasSpeaking = ttsSpeaking || awaitingTtsStart;
         stopTtsSpeech();
         try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
+        maybeEndVoiceAudio();
         if (wasSpeaking) js("if (window.onSpeakStopped) window.onSpeakStopped()");
     }
 
@@ -535,21 +735,28 @@ public class MainActivity extends Activity {
                         pendingSpeechText = clean;
                         ttsSpeaking = true;
                         Log.i("OlegTTS", "speak " + id + " chars=" + clean.length());
-                        if (speech == null || listenMode == MODE_MAIN) {
-                            beginTtsSpeak();
-                        } else {
-                            // Prepare the stop-command listener first, start speaking as soon as it is ready.
-                            awaitingTtsStart = true;
-                            stopAttempts = 0;
-                            startRecognizer(MODE_STOP);
-                            if (awaitingTtsStart) {
-                                pendingTtsTimeout = () -> {
-                                    pendingTtsTimeout = null;
-                                    if (awaitingTtsStart) beginTtsSpeak();
-                                };
-                                handler.postDelayed(pendingTtsTimeout, 1000);
+                        boolean bt = hasBluetoothAudio();
+                        if (bt) beginVoiceAudio();
+                        Runnable prep = () -> {
+                            if (!id.equals(activeUtteranceId) || !ttsSpeaking) return;
+                            if (speech == null || listenMode == MODE_MAIN) {
+                                beginTtsSpeak();
+                            } else {
+                                // Prepare the stop-command listener first, start speaking as soon as it is ready.
+                                awaitingTtsStart = true;
+                                stopAttempts = 0;
+                                startRecognizer(MODE_STOP);
+                                if (awaitingTtsStart) {
+                                    pendingTtsTimeout = () -> {
+                                        pendingTtsTimeout = null;
+                                        if (awaitingTtsStart) beginTtsSpeak();
+                                    };
+                                    handler.postDelayed(pendingTtsTimeout, 1000);
+                                }
                             }
-                        }
+                        };
+                        // Give Bluetooth SCO a moment to connect so TTS and the mic go through the glasses.
+                        if (bt) handler.postDelayed(prep, 600); else prep.run();
                     } catch (Exception ignored) {
                     }
                 }
@@ -565,6 +772,7 @@ public class MainActivity extends Activity {
                     listenMode = MODE_IDLE;
                     try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
                 }
+                maybeEndVoiceAudio();
             });
         }
 
@@ -595,6 +803,7 @@ public class MainActivity extends Activity {
                     try { speech.cancel(); } catch (Exception ignored) { }
                 }
                 if (listenMode == MODE_MAIN) listenMode = MODE_IDLE;
+                maybeEndVoiceAudio();
             });
         }
 
@@ -617,7 +826,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        try { cancelPendingTts(); cancelStopRestart(); stopSilenceWatch(); } catch (Exception ignored) { }
+        try { stopBargeIn(); cancelPendingTts(); cancelStopRestart(); stopSilenceWatch(); endVoiceAudio(); } catch (Exception ignored) { }
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Exception ignored) { }
         try { if (speech != null) speech.destroy(); } catch (Exception ignored) { }
         try { if (web != null) web.destroy(); } catch (Exception ignored) { }
