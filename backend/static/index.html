@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Олег</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1115; color: #f2f4f8; }
+    header { position: sticky; top: 0; z-index: 2; padding: 14px 16px; background: rgba(15,17,21,.92); backdrop-filter: blur(8px); border-bottom: 1px solid #232833; display: flex; align-items: center; gap: 10px; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    header .sub { color: #8c96a8; font-size: 12px; }
+    main { padding: 16px; padding-bottom: 96px; max-width: 780px; margin: 0 auto; }
+    .msg { max-width: 86%; padding: 10px 13px; border-radius: 16px; margin: 8px 0; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word; }
+    .user { margin-left: auto; background: #2563eb; border-bottom-right-radius: 4px; }
+    .assistant { background: #1a1f2b; border: 1px solid #262d3d; border-bottom-left-radius: 4px; }
+    .error { background: #3a1d22; border: 1px solid #5c2a33; }
+    form { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: rgba(15,17,21,.96); border-top: 1px solid #232833; display: flex; gap: 8px; align-items: flex-end; }
+    textarea { flex: 1; resize: none; min-height: 44px; max-height: 120px; padding: 11px 12px; border-radius: 12px; border: 1px solid #2c3445; background: #151a24; color: #f2f4f8; font: inherit; }
+    button { height: 44px; border: 0; border-radius: 12px; padding: 0 14px; font: inherit; font-weight: 600; background: #2563eb; color: white; }
+    button.ghost { background: #1a1f2b; border: 1px solid #2c3445; color: #dfe5ef; }
+    button:disabled { opacity: .55; }
+    .hint { color: #7f8a9d; font-size: 12px; text-align: center; margin: 8px 0 0; }
+  </style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Олег</h1>
+    <div class="sub">персональный ИИ-ассистент</div>
+  </div>
+</header>
+<main id="chat"></main>
+<form id="form">
+  <textarea id="input" rows="1" placeholder="Напишите Олегу…"></textarea>
+  <button type="button" id="voice" class="ghost" title="Голосовой ввод">🎤</button>
+  <button type="submit" id="send">→</button>
+</form>
+<script>
+  const chat = document.getElementById('chat');
+  const form = document.getElementById('form');
+  const input = document.getElementById('input');
+  const send = document.getElementById('send');
+  const voice = document.getElementById('voice');
+  let sessionId = localStorage.getItem('oleg_session') || '';
+  function newSessionId() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+  if (!sessionId) { sessionId = newSessionId(); localStorage.setItem('oleg_session', sessionId); }
+
+  function add(text, cls) {
+    const d = document.createElement('div');
+    d.className = 'msg ' + cls;
+    d.textContent = text;
+    chat.appendChild(d);
+    window.scrollTo(0, document.body.scrollHeight);
+    return d;
+  }
+
+  async function loadHistory() {
+    try {
+      const r = await fetch('/v1/history?session_id=' + encodeURIComponent(sessionId));
+      const j = await r.json();
+      (j.messages || []).forEach(m => add(m.text, m.role === 'user' ? 'user' : 'assistant'));
+      if (!j.messages || !j.messages.length) add('Здравствуйте! Я Олег. Чем помочь?', 'assistant');
+    } catch { add('Здравствуйте! Я Олег. Чем помочь?', 'assistant'); }
+  }
+
+  async function ask(text) {
+    add(text, 'user');
+    const pending = add('…', 'assistant');
+    send.disabled = true;
+    try {
+      const r = await fetch('/v1/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId, message: text })
+      });
+      const j = await r.json();
+      pending.textContent = j.reply || j.error || 'Ошибка';
+      pending.className = 'msg assistant' + (r.ok ? '' : ' error');
+    } catch (e) {
+      pending.textContent = 'Нет связи с сервером: ' + e.message;
+      pending.className = 'msg assistant error';
+    } finally { send.disabled = false; input.focus(); }
+  }
+
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text || send.disabled) return;
+    input.value = '';
+    ask(text);
+  });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  });
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  if (SR) {
+    rec = new SR();
+    rec.lang = 'ru-RU';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = e => {
+      const text = e.results[0][0].transcript.trim();
+      if (text) { input.value = (input.value + ' ' + text).trim(); input.focus(); }
+    };
+    rec.onend = () => { voice.textContent = '🎤'; };
+    rec.onerror = () => { voice.textContent = '🎤'; };
+    voice.addEventListener('click', () => {
+      if (rec) { rec.start(); voice.textContent = '⏺'; }
+    });
+  } else {
+    voice.addEventListener('click', () => alert('Голосовой ввод не поддерживается браузером'));
+  }
+
+  loadHistory();
+</script>
+</body>
+</html>
