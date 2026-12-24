@@ -55,7 +55,10 @@ public class MainActivity extends Activity {
     private int voiceSeq = 0;
     private Runnable stopRestart;
     private Runnable silenceCheck;
+    private Runnable pendingTtsTimeout;
     private int stopAttempts = 0;
+    private boolean awaitingTtsStart = false;
+    private String pendingSpeechText = null;
 
     // Silence auto-stop state for main voice input
     private boolean speechHeard = false;
@@ -183,20 +186,18 @@ public class MainActivity extends Activity {
         if (id == null || activeUtteranceId == null || !activeUtteranceId.equals(id)) return;
         Log.i("OlegTTS", "started " + id);
         ttsSpeaking = true;
-        if (listenMode == MODE_MAIN) return;
-        cancelStopRestart();
-        if (listenMode == MODE_STOP) {
-            listenMode = MODE_IDLE;
-            try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
-        }
+        if (listenMode == MODE_MAIN || listenMode == MODE_STOP) return;
         stopAttempts = 0;
-        scheduleStopRestart(250);
+        scheduleStopRestart(0);
     }
 
     private void onTtsEnded(String id) {
         if (activeUtteranceId == null || id == null || !activeUtteranceId.equals(id)) return;
         Log.i("OlegTTS", "ended " + id);
         ttsSpeaking = false;
+        awaitingTtsStart = false;
+        pendingSpeechText = null;
+        cancelPendingTts();
         activeUtteranceId = null;
         activeSpeechNorm = "";
         if (listenMode == MODE_STOP) {
@@ -208,9 +209,38 @@ public class MainActivity extends Activity {
 
     private void stopTtsSpeech() {
         ttsSpeaking = false;
+        awaitingTtsStart = false;
+        pendingSpeechText = null;
+        cancelPendingTts();
         activeUtteranceId = null;
         activeSpeechNorm = "";
         try { if (tts != null) tts.stop(); } catch (Exception ignored) { }
+    }
+
+    private void cancelPendingTts() {
+        if (pendingTtsTimeout != null) {
+            handler.removeCallbacks(pendingTtsTimeout);
+            pendingTtsTimeout = null;
+        }
+    }
+
+    private void beginTtsSpeak() {
+        awaitingTtsStart = false;
+        cancelPendingTts();
+        if (tts == null || !ttsReady || activeUtteranceId == null || pendingSpeechText == null) return;
+        String id = activeUtteranceId;
+        String text = pendingSpeechText;
+        pendingSpeechText = null;
+        try {
+            Log.i("OlegTTS", "ttsBeginSpeak " + id);
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
+        } catch (Exception e) {
+            Log.i("OlegTTS", "tts speak error " + e);
+            stopTtsSpeech();
+            cancelStopRestart();
+            listenMode = MODE_IDLE;
+            try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
+        }
     }
 
     // ---------- Speech recognition ----------
@@ -226,6 +256,9 @@ public class MainActivity extends Activity {
                         lastVoiceAt = System.currentTimeMillis();
                         js("window.onVoiceState('listening')");
                         startSilenceWatch();
+                    } else if (listenMode == MODE_STOP) {
+                        Log.i("OlegTTS", "stop ready");
+                        if (awaitingTtsStart) beginTtsSpeak();
                     }
                 }
                 @Override public void onBeginningOfSpeech() {
@@ -255,9 +288,12 @@ public class MainActivity extends Activity {
                         Log.i("OlegTTS", "stop error " + error);
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || speech == null) {
                             cancelStopRestart();
+                            if (awaitingTtsStart) beginTtsSpeak();
                             listenMode = MODE_IDLE;
-                        } else if (ttsSpeaking) {
-                            scheduleStopRestart(350);
+                        } else if (ttsSpeaking || awaitingTtsStart) {
+                            // Start speaking right away if the recognizer failed before TTS even began.
+                            if (awaitingTtsStart) beginTtsSpeak();
+                            scheduleStopRestart(80);
                         } else {
                             listenMode = MODE_IDLE;
                         }
@@ -281,7 +317,8 @@ public class MainActivity extends Activity {
                         Log.i("OlegTTS", "stop result " + list);
                         if (isStopCommand(list)) {
                             handleVoiceStop();
-                        } else if (ttsSpeaking) {
+                        } else if (ttsSpeaking || awaitingTtsStart) {
+                            if (awaitingTtsStart) beginTtsSpeak();
                             startRecognizer(MODE_STOP);
                         } else {
                             listenMode = MODE_IDLE;
@@ -347,8 +384,8 @@ public class MainActivity extends Activity {
             if (mode == MODE_MAIN) {
                 stopSilenceWatch();
                 js("window.onVoiceError('Не удалось запустить распознавание')");
-            } else if (ttsSpeaking) {
-                scheduleStopRestart(500);
+            } else if (ttsSpeaking || awaitingTtsStart) {
+                scheduleStopRestart(150);
             }
         }
     }
@@ -426,7 +463,7 @@ public class MainActivity extends Activity {
         Log.i("OlegTTS", "stop command detected");
         cancelStopRestart();
         listenMode = MODE_IDLE;
-        boolean wasSpeaking = ttsSpeaking;
+        boolean wasSpeaking = ttsSpeaking || awaitingTtsStart;
         stopTtsSpeech();
         try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
         if (wasSpeaking) js("if (window.onSpeakStopped) window.onSpeakStopped()");
@@ -434,12 +471,13 @@ public class MainActivity extends Activity {
 
     private void scheduleStopRestart(long delayMs) {
         cancelStopRestart();
-        if (!ttsSpeaking) { listenMode = MODE_IDLE; return; }
-        if (++stopAttempts > 25) { listenMode = MODE_IDLE; return; }
+        if (!ttsSpeaking && !awaitingTtsStart) { listenMode = MODE_IDLE; return; }
+        if (speech == null) { listenMode = MODE_IDLE; awaitingTtsStart = false; if (pendingSpeechText != null) beginTtsSpeak(); return; }
+        if (++stopAttempts > 80) { listenMode = MODE_IDLE; if (awaitingTtsStart) beginTtsSpeak(); return; }
         listenMode = MODE_STOP;
         stopRestart = () -> {
             stopRestart = null;
-            if (ttsSpeaking && listenMode == MODE_STOP) startRecognizer(MODE_STOP);
+            if ((ttsSpeaking || awaitingTtsStart) && listenMode == MODE_STOP) startRecognizer(MODE_STOP);
         };
         handler.postDelayed(stopRestart, delayMs);
     }
@@ -486,16 +524,32 @@ public class MainActivity extends Activity {
                 if (tts != null && ttsReady) {
                     try {
                         cancelStopRestart();
+                        cancelPendingTts();
                         if (listenMode == MODE_STOP) {
                             listenMode = MODE_IDLE;
                             try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
                         }
-                        ttsSpeaking = false;
                         String id = "oleg-" + (++utteranceSeq);
                         activeUtteranceId = id;
                         activeSpeechNorm = normalizeForMatch(clean);
+                        pendingSpeechText = clean;
+                        ttsSpeaking = true;
                         Log.i("OlegTTS", "speak " + id + " chars=" + clean.length());
-                        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, id);
+                        if (speech == null || listenMode == MODE_MAIN) {
+                            beginTtsSpeak();
+                        } else {
+                            // Prepare the stop-command listener first, start speaking as soon as it is ready.
+                            awaitingTtsStart = true;
+                            stopAttempts = 0;
+                            startRecognizer(MODE_STOP);
+                            if (awaitingTtsStart) {
+                                pendingTtsTimeout = () -> {
+                                    pendingTtsTimeout = null;
+                                    if (awaitingTtsStart) beginTtsSpeak();
+                                };
+                                handler.postDelayed(pendingTtsTimeout, 1000);
+                            }
+                        }
                     } catch (Exception ignored) {
                     }
                 }
@@ -517,7 +571,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void startVoice() {
             runOnUiThread(() -> {
-                boolean hadActive = (listenMode != MODE_IDLE) || ttsSpeaking;
+                boolean hadActive = (listenMode != MODE_IDLE) || ttsSpeaking || awaitingTtsStart;
                 stopTtsSpeech();
                 cancelStopRestart();
                 if (hadActive) {
@@ -563,7 +617,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        try { cancelStopRestart(); stopSilenceWatch(); } catch (Exception ignored) { }
+        try { cancelPendingTts(); cancelStopRestart(); stopSilenceWatch(); } catch (Exception ignored) { }
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Exception ignored) { }
         try { if (speech != null) speech.destroy(); } catch (Exception ignored) { }
         try { if (web != null) web.destroy(); } catch (Exception ignored) { }
