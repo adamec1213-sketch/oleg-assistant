@@ -525,6 +525,9 @@
     listening = false; micBtn.classList.remove('listening'); voiceBar.classList.remove('show');
     if (msg) toast(msg);
   };
+  window.onSpeakStopped = function () {
+    toast('Озвучка остановлена');
+  };
   window.onVoiceState = function (stateName) {
     if (stateName === 'listening') { listening = true; micBtn.classList.add('listening'); voiceBar.classList.add('show'); }
     if (stateName === 'idle') { listening = false; micBtn.classList.remove('listening'); voiceBar.classList.remove('show'); }
