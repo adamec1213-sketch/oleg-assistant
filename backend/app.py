@@ -275,7 +275,11 @@ def gemini_request(contents: list[dict], use_tools: bool = True) -> dict:
     payload: dict = {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT + f"\nСейчас: {today}."}]},
         "contents": contents,
-        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1024},
+        "generationConfig": {
+            "temperature": 0.3,
+            "maxOutputTokens": 1024,
+            "thinkingConfig": {"thinkingLevel": "LOW"},
+        },
     }
     if use_tools:
         payload["tools"] = [{"functionDeclarations": TOOLS}]

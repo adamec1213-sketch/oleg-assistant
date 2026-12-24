@@ -411,16 +411,26 @@
   function renderAll() { renderChat(); renderTasks(); updateProfileServer(); }
 
   // ---------- state ----------
-  async function api(path, options) {
-    const res = await fetch(backend + path, options);
-    const text = await res.text();
+  async function api(path, options = {}, timeoutMs = 30000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let res, text;
+    try {
+      res = await fetch(backend + path, Object.assign({ signal: controller.signal }, options));
+      text = await res.text();
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('Сервер не отвечает');
+      throw new Error('Нет связи с сервером');
+    } finally {
+      clearTimeout(timer);
+    }
     let json; try { json = JSON.parse(text); } catch (e) { throw new Error('Сервер вернул не JSON'); }
     if (!res.ok) throw new Error(json.error || ('Ошибка ' + res.status));
     return json;
   }
   async function loadState(silent) {
     try {
-      const j = await api('/v1/state?session_id=' + encodeURIComponent(sessionId));
+      const j = await api('/v1/state?session_id=' + encodeURIComponent(sessionId), {}, 8000);
       state = j; setOnline(true); renderChat(); renderTasks(); updateProfileServer();
     } catch (e) {
       setOnline(false);
@@ -450,7 +460,7 @@
     addMessageRow('user', text, false);
     const typing = addTyping();
     try {
-      const j = await api('/v1/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId, message: text }) });
+      const j = await api('/v1/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId, message: text }) }, 120000);
       typing.remove();
       addMessageRow('assistant', j.reply, false);
       if (j.state) { state = j.state; renderTasks(); }
@@ -559,7 +569,7 @@
 
   // init
   updateSend(); updateProfileServer(); loadState();
-  setInterval(() => { if (!sending) api('/health').then(() => setOnline(true)).catch(() => setOnline(false)); }, 30000);
+  setInterval(() => { if (!sending) api('/health', {}, 4000).then(() => setOnline(true)).catch(() => setOnline(false)); }, 30000);
 })();
 </script>
 </body>
