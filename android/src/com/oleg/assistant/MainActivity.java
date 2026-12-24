@@ -37,7 +37,9 @@ public class MainActivity extends Activity {
     private static final int MODE_STOP = 2;
     private static final long SILENCE_MS = 2000L;
     private static final Pattern STOP_WORDS = Pattern.compile(
-            "(?iu)(^|[^а-яёa-z])(стоп|хватит|достаточно|замолчи|прекрати|перестань|тихо|молчи|стой|хорош|отмена)($|[^а-яёa-z])");
+            "(?iu)\\b(стоп|хватит|достаточно|замолчи|прекрати|перестань|тихо|молчи|стой|хорош|отмена|stop)\\b");
+    private static final Pattern TOP_MISHEAR = Pattern.compile("(?iu)^(топ|стоп)(\\s+(топ|стоп))*$");
+    private String activeSpeechNorm = "";
 
     private WebView web;
     private TextToSpeech tts;
@@ -196,6 +198,7 @@ public class MainActivity extends Activity {
         Log.i("OlegTTS", "ended " + id);
         ttsSpeaking = false;
         activeUtteranceId = null;
+        activeSpeechNorm = "";
         if (listenMode == MODE_STOP) {
             cancelStopRestart();
             listenMode = MODE_IDLE;
@@ -206,6 +209,7 @@ public class MainActivity extends Activity {
     private void stopTtsSpeech() {
         ttsSpeaking = false;
         activeUtteranceId = null;
+        activeSpeechNorm = "";
         try { if (tts != null) tts.stop(); } catch (Exception ignored) { }
     }
 
@@ -248,6 +252,7 @@ public class MainActivity extends Activity {
                 @Override public void onError(int error) {
                     int mode = listenMode;
                     if (mode == MODE_STOP) {
+                        Log.i("OlegTTS", "stop error " + error);
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || speech == null) {
                             cancelStopRestart();
                             listenMode = MODE_IDLE;
@@ -273,10 +278,11 @@ public class MainActivity extends Activity {
                     int mode = listenMode;
                     ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     if (mode == MODE_STOP) {
+                        Log.i("OlegTTS", "stop result " + list);
                         if (isStopCommand(list)) {
                             handleVoiceStop();
                         } else if (ttsSpeaking) {
-                            scheduleStopRestart(200);
+                            startRecognizer(MODE_STOP);
                         } else {
                             listenMode = MODE_IDLE;
                         }
@@ -294,6 +300,7 @@ public class MainActivity extends Activity {
                 @Override public void onPartialResults(Bundle partialResults) {
                     if (listenMode == MODE_STOP) {
                         ArrayList<String> list = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        Log.i("OlegTTS", "stop partial " + list);
                         if (isStopCommand(list)) handleVoiceStop();
                     } else if (listenMode == MODE_MAIN && !mainEnding) {
                         lastVoiceAt = System.currentTimeMillis();
@@ -394,12 +401,23 @@ public class MainActivity extends Activity {
 
     // ---------- Voice barge-in: "стоп/хватит/..." stops TTS ----------
 
+    private String normalizeForMatch(String s) {
+        if (s == null) return "";
+        s = s.toLowerCase(Locale.ROOT).replace('ё', 'е');
+        return s.replaceAll("[^a-zа-я0-9]+", " ").trim();
+    }
+
     private boolean isStopCommand(ArrayList<String> list) {
         if (list == null) return false;
         for (String text : list) {
             if (text == null) continue;
-            String t = text.trim().toLowerCase(Locale.ROOT);
-            if (t.length() <= 40 && STOP_WORDS.matcher(t).find()) return true;
+            String t = normalizeForMatch(text);
+            if (t.isEmpty() || t.length() > 80) continue;
+            // Ignore the TTS voice itself if the microphone picked up a word from the reply.
+            if (!activeSpeechNorm.isEmpty() && activeSpeechNorm.contains(t)) continue;
+            if (STOP_WORDS.matcher(t).find()) return true;
+            // "стоп" is sometimes recognized as "топ" (possibly repeated).
+            if (TOP_MISHEAR.matcher(t).matches()) return true;
         }
         return false;
     }
@@ -475,6 +493,7 @@ public class MainActivity extends Activity {
                         ttsSpeaking = false;
                         String id = "oleg-" + (++utteranceSeq);
                         activeUtteranceId = id;
+                        activeSpeechNorm = normalizeForMatch(clean);
                         Log.i("OlegTTS", "speak " + id + " chars=" + clean.length());
                         tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, id);
                     } catch (Exception ignored) {
