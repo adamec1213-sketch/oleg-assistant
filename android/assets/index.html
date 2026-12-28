@@ -210,6 +210,9 @@
           <button type="button" class="round-btn" id="micBtn" aria-label="Голосовой ввод">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 11.5a7 7 0 0 0 14 0"/><path d="M12 18.5V22"/><path d="M8.5 22h7"/></svg>
           </button>
+          <button type="button" class="round-btn" id="camBtn" aria-label="Фото через очки">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1-1.7A1.5 1.5 0 0 1 10 3.6h4a1.5 1.5 0 0 1 1.3.7l1 1.7h1.2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.2"/></svg>
+          </button>
           <button type="submit" class="round-btn send-btn" id="sendBtn" aria-label="Отправить" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/></svg>
           </button>
@@ -315,6 +318,10 @@
         <div class="switch on" id="ttsSwitch"></div>
       </div>
       <div class="toggle-row">
+        <div><div class="t-title">Слушать «Олег»</div><div class="t-sub">Запускать голосом без нажатия микрофона, пока приложение открыто</div></div>
+        <div class="switch on" id="wakeSwitch"></div>
+      </div>
+      <div class="toggle-row">
         <div><div class="t-title">Новый диалог</div><div class="t-sub">Очистить текущую историю чата</div></div>
         <button class="btn btn-soft" id="newDialog" style="padding:8px 12px;border-radius:11px;font-size:12px">Начать</button>
       </div>
@@ -336,6 +343,8 @@
   let backend = (localStorage.getItem('oleg_backend') || DEFAULT_BACKEND).replace(/\/+$/, '');
   let sessionId = localStorage.getItem('oleg_session') || '';
   let ttsOn = localStorage.getItem('oleg_tts') !== '0';
+  let wakeOn = localStorage.getItem('oleg_wake') !== '0';
+  function resumeWake() { try { if (window.Android && window.Android.resumeWake) window.Android.resumeWake(); } catch (e) {} }
   let state = { messages: [], shopping: [], tasks: [], notes: [], reminders: [] };
   let currentTab = 'shopping';
   let sending = false;
@@ -398,7 +407,7 @@
       </div>
       <div class="hero-note">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a7 7 0 0 0-4 12.7V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.3A7 7 0 0 0 12 2Z"/><path d="M10 22h4"/></svg>
-        <span>Голосовой ввод работает · камера очков — в следующих обновлениях</span>
+        <span>Голосовой ввод и камера очков работают · скажите «Олег, на что я смотрю» или нажмите 📷</span>
       </div>`;
     hero.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => sendMessage(c.dataset.prompt)));
     chat.appendChild(hero);
@@ -454,6 +463,10 @@
   $('#composer').addEventListener('submit', (e) => { e.preventDefault(); if (!sendBtn.disabled) sendMessage(input.value.trim()); });
   async function sendMessage(text) {
     text = (text || '').trim(); if (!text || sending) return;
+    // Questions about what the wearer sees are answered from a photo taken by the glasses.
+    if (window.Android && window.Android.takePhotoAndAsk && /(что это|что на фото|на что я смотрю|посмотри|сфотк|сделай фото|как правильно|что здесь|что тут|видишь|глянь)/i.test(text)) {
+      return askWithPhoto(text);
+    }
     sending = true;
     const hero = $('#chatHero'); if (hero) hero.remove();
     input.value = ''; autoGrow(); updateSend();
@@ -470,7 +483,7 @@
       typing.remove();
       addMessageRow('assistant', 'Не получилось ответить: ' + e.message, true);
       setOnline(false);
-    } finally { sending = false; updateSend(); autoGrow(); input.focus(); }
+    } finally { sending = false; updateSend(); autoGrow(); input.focus(); resumeWake(); }
   }
 
   // ---------- tasks / docs / profile ----------
@@ -511,6 +524,45 @@
     currentTab = b.dataset.tab; document.querySelectorAll('#taskTabs .seg-btn').forEach(x => x.classList.toggle('active', x === b)); renderTasks();
   }));
 
+  // ---------- camera through Ray-Ban Meta (Visor VDK) ----------
+  let photoTyping = null;
+  function askWithPhoto(text) {
+    text = (text || '').trim();
+    if (!text) text = 'Что на фото? Опиши, что это, и дай совет.';
+    if (sending) return;
+    if (!window.Android || !window.Android.takePhotoAndAsk) { return sendMessage(text); }
+    sending = true;
+    const hero = $('#chatHero'); if (hero) hero.remove();
+    input.value = ''; autoGrow(); updateSend();
+    addMessageRow('user', '📷 ' + text, false);
+    photoTyping = addTyping();
+    toast('Делаю фото через очки…');
+    try { window.Android.takePhotoAndAsk(text); }
+    catch (e) { window.onPhotoError(text, 'Камера недоступна'); }
+  }
+  window.onPhotoReady = async function (text, base64, mime) {
+    if (photoTyping) { photoTyping.remove(); photoTyping = null; }
+    photoTyping = addTyping();
+    try {
+      const j = await api('/v1/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: sessionId, message: text, image: { mime: mime || 'image/jpeg', data: base64 } }) }, 180000);
+      if (photoTyping) { photoTyping.remove(); photoTyping = null; }
+      addMessageRow('assistant', j.reply, false);
+      if (j.state) { state = j.state; renderTasks(); }
+      if (ttsOn) speak(j.reply);
+      setOnline(true);
+    } catch (e) {
+      if (photoTyping) { photoTyping.remove(); photoTyping = null; }
+      addMessageRow('assistant', 'Не получилось ответить: ' + e.message, true);
+      setOnline(false);
+    } finally { sending = false; updateSend(); autoGrow(); input.focus(); resumeWake(); }
+  };
+  window.onPhotoError = function (text, msg) {
+    if (photoTyping) { photoTyping.remove(); photoTyping = null; }
+    addMessageRow('assistant', 'Не удалось сделать фото: ' + (msg || 'ошибка'), true);
+    toast('Фото не получилось: ' + (msg || 'ошибка'));
+    sending = false; updateSend(); autoGrow(); input.focus(); resumeWake();
+  };
+
   // ---------- voice / TTS ----------
   function speak(text) {
     if (!ttsOn || !text) return;
@@ -528,6 +580,9 @@
   window.onSpeakStopped = function () {
     toast('Озвучка остановлена');
   };
+  window.onWakeCommand = function (text) {
+    if (text && !sending) sendMessage(text);
+  };
   window.onVoiceState = function (stateName) {
     if (stateName === 'listening') { listening = true; micBtn.classList.add('listening'); voiceBar.classList.add('show'); }
     if (stateName === 'idle') { listening = false; micBtn.classList.remove('listening'); voiceBar.classList.remove('show'); }
@@ -544,17 +599,23 @@
     rec.start();
   }
   micBtn.addEventListener('click', () => { if (listening) { if (window.Android && window.Android.stopVoice) window.Android.stopVoice(); window.onVoiceState('idle'); } else startVoice(); });
+  $('#camBtn').addEventListener('click', () => {
+    if (listening) { if (window.Android && window.Android.stopVoice) window.Android.stopVoice(); window.onVoiceState('idle'); }
+    const typed = input.value.trim();
+    askWithPhoto(typed.length >= 3 ? typed : 'Что на фото? Опиши, что это, и дай совет.');
+  });
   $('#cancelVoice').addEventListener('click', () => { if (window.Android && window.Android.stopVoice) window.Android.stopVoice(); window.onVoiceState('idle'); });
 
   // ---------- settings sheet ----------
   const backdrop = $('#sheetBackdrop');
-  function openSettings() { $('#backendInput').value = backend; $('#ttsSwitch').classList.toggle('on', ttsOn); backdrop.classList.remove('hidden'); }
+  function openSettings() { $('#backendInput').value = backend; $('#ttsSwitch').classList.toggle('on', ttsOn); $('#wakeSwitch').classList.toggle('on', wakeOn); backdrop.classList.remove('hidden'); }
   function closeSettings() { backdrop.classList.add('hidden'); }
   $('#openSettings').addEventListener('click', openSettings);
   $('#openSettingsRow').addEventListener('click', openSettings);
   $('#closeSettings').addEventListener('click', closeSettings);
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeSettings(); });
   $('#ttsSwitch').addEventListener('click', () => { ttsOn = !ttsOn; localStorage.setItem('oleg_tts', ttsOn ? '1' : '0'); $('#ttsSwitch').classList.toggle('on', ttsOn); });
+  $('#wakeSwitch').addEventListener('click', () => { wakeOn = !wakeOn; localStorage.setItem('oleg_wake', wakeOn ? '1' : '0'); $('#wakeSwitch').classList.toggle('on', wakeOn); try { if (window.Android && window.Android.setWakeEnabled) window.Android.setWakeEnabled(wakeOn); } catch (e) {} if (wakeOn) toast('Слушаю «Олег»'); });
   $('#saveSettings').addEventListener('click', () => {
     const v = ($('#backendInput').value || '').trim().replace(/\/+$/, '');
     if (!/^https?:\/\//.test(v)) { toast('Адрес должен начинаться с http:// или https://'); return; }
@@ -572,6 +633,7 @@
 
   // init
   updateSend(); updateProfileServer(); loadState();
+  try { if (window.Android && window.Android.setWakeEnabled) window.Android.setWakeEnabled(wakeOn); } catch (e) {}
   setInterval(() => { if (!sending) api('/health', {}, 4000).then(() => setOnline(true)).catch(() => setOnline(false)); }, 30000);
 })();
 </script>

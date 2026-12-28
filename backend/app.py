@@ -31,6 +31,9 @@ SYSTEM_PROMPT = (
     "Ты — Олег, персональный ИИ-ассистент. Отвечай по-русски, кратко и по делу. "
     "Помогай с работой, стройкой, бытовыми вопросами, заметками и документами. "
     "Если данных не хватает — задай уточняющий вопрос. Не выдумывай факты.\n"
+    "Если к сообщению приложено фото с камеры очков — внимательно рассмотри его и ответь по существу: "
+    "что видно на фото, что это за объект, материал или инструмент, что проверить и как сделать правильно. "
+    "Если на фото что-то неразборчиво — честно скажи об этом.\n"
     "Для списков покупок, заметок, задач и напоминаний обязательно используй инструменты. "
     "Даты и время напоминаний приводи к ISO 8601 с часовым поясом, если он известен."
 )
@@ -321,13 +324,16 @@ def parts_text(parts: list[dict]) -> str:
     return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and "text" in p and not p.get("thought")).strip()
 
 
-def chat_turn(conn: sqlite3.Connection, session_id: str, message: str) -> str:
+def chat_turn(conn: sqlite3.Connection, session_id: str, message: str, image: dict | None = None) -> str:
     add_message(conn, session_id, "user", message)
     hist = history(conn, session_id, limit=20)
     contents: list[dict] = [
         {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["text"]}]}
         for m in hist
     ]
+    if image and image.get("data") and contents and contents[-1]["role"] == "user":
+        mime = str(image.get("mime") or "image/jpeg")
+        contents[-1]["parts"].append({"inlineData": {"mimeType": mime, "data": image["data"]}})
     for _ in range(6):
         content = gemini_request(contents, use_tools=True)
         parts = content.get("parts", [])
@@ -423,9 +429,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "message is empty"})
             return
         session_id = (body.get("session_id") or "").strip() or uuid.uuid4().hex
+        image = body.get("image")
+        if isinstance(image, dict):
+            data = str(image.get("data") or "")
+            if data.startswith("data:") and "," in data:
+                head, data = data.split(",", 1)
+                mime = head[5:].split(";")[0] or "image/jpeg"
+            else:
+                mime = str(image.get("mime") or "image/jpeg")
+            image = {"mime": mime, "data": data}
+        else:
+            image = None
         try:
             with db_connect() as conn:
-                reply = chat_turn(conn, session_id, message)
+                reply = chat_turn(conn, session_id, message, image)
                 snapshot = state_snapshot(conn, session_id)
             self.send_json(200, {"session_id": session_id, "reply": reply, "state": snapshot})
         except Exception as exc:

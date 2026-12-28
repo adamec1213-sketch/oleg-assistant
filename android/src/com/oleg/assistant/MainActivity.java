@@ -4,12 +4,15 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,6 +24,7 @@ import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import android.util.Base64;
 import android.util.Log;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -32,16 +36,22 @@ import android.widget.FrameLayout;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final int PERM_AUDIO = 41;
+    private static final int REQ_VISOR_SCOPES = 57;
+    private static final int REQ_MEDIA_IMAGES = 58;
     private static final int MODE_IDLE = 0;
     private static final int MODE_MAIN = 1;
     private static final int MODE_STOP = 2;
+    private static final int MODE_WAKE = 3;
     private static final long SILENCE_MS = 2000L;
+    private static final Pattern WAKE_WORD = Pattern.compile("(?iu)\\b(олег|олек)\\b");
     private static final Pattern STOP_WORDS = Pattern.compile(
             "(?iu)\\b(стоп|хватит|достаточно|замолчи|прекрати|перестань|тихо|молчи|стой|хорош|отмена|stop)\\b");
     private static final Pattern TOP_MISHEAR = Pattern.compile("(?iu)^(топ|стоп)(\\s+(топ|стоп))*$");
@@ -72,6 +82,12 @@ public class MainActivity extends Activity {
     private volatile boolean bargeRunning = false;
     private AudioManager audioManager;
     private boolean scoOn = false;
+    private VisorKit visorKit;
+    private String pendingPhotoText = null;
+    private boolean wakeEnabled = true;
+    private boolean wakeForeground = false;
+    private Runnable wakeRestart;
+    private boolean wakeFinalizing = false;
 
     // Silence auto-stop state for main voice input
     private boolean speechHeard = false;
@@ -110,6 +126,7 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        visorKit = new VisorKit(this);
         initTts();
         initSpeech();
 
@@ -197,6 +214,85 @@ public class MainActivity extends Activity {
 
     private void maybeEndVoiceAudio() {
         if (listenMode == MODE_IDLE && !ttsSpeaking && !awaitingTtsStart) endVoiceAudio();
+    }
+
+    // ---------- Wake word «Олег» ----------
+
+    private void cancelWakeRestart() {
+        if (wakeRestart != null) {
+            handler.removeCallbacks(wakeRestart);
+            wakeRestart = null;
+        }
+    }
+
+    private void stopWakeIfActive() {
+        stopWakeIfActiveAndReport();
+    }
+
+    /** Stops the wake listener if it is running; returns true when it was. */
+    private boolean stopWakeIfActiveAndReport() {
+        cancelWakeRestart();
+        if (listenMode == MODE_WAKE) {
+            listenMode = MODE_IDLE;
+            try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
+            return true;
+        }
+        return false;
+    }
+
+    private void scheduleWakeRestart(long delayMs) {
+        if (!wakeEnabled || !wakeForeground) return;
+        if (listenMode != MODE_IDLE || ttsSpeaking || awaitingTtsStart) return;
+        cancelWakeRestart();
+        wakeRestart = () -> {
+            wakeRestart = null;
+            if (!wakeEnabled || !wakeForeground || listenMode != MODE_IDLE || ttsSpeaking || awaitingTtsStart) return;
+            startRecognizer(MODE_WAKE);
+        };
+        handler.postDelayed(wakeRestart, delayMs);
+    }
+
+    private boolean containsWakeWord(ArrayList<String> list) {
+        if (list == null) return false;
+        for (String s : list) {
+            if (s == null) continue;
+            if (WAKE_WORD.matcher(normalizeForMatch(s)).find()) return true;
+        }
+        return false;
+    }
+
+    /** Returns the text after the wake word, "" for wake word only, or null when there is no wake word. */
+    private String extractWakeCommand(ArrayList<String> list) {
+        if (list == null) return null;
+        boolean sawWake = false;
+        for (String s : list) {
+            if (s == null) continue;
+            String low = s.toLowerCase(Locale.ROOT).replace('ё', 'е');
+            java.util.regex.Matcher m = WAKE_WORD.matcher(low);
+            if (m.find()) {
+                sawWake = true;
+                String tail = s.substring(Math.min(s.length(), m.end()));
+                tail = tail.replaceAll("^[^\\p{L}\\p{N}]+", "").trim();
+                if (!tail.isEmpty()) return tail;
+            }
+        }
+        return sawWake ? "" : null;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        wakeForeground = true;
+        scheduleWakeRestart(900);
+    }
+
+    @Override
+    protected void onPause() {
+        wakeForeground = false;
+        cancelWakeRestart();
+        boolean wasWake = stopWakeIfActiveAndReport();
+        if (wasWake) maybeEndVoiceAudio();
+        super.onPause();
     }
 
     // ---------- TTS ----------
@@ -300,6 +396,7 @@ public class MainActivity extends Activity {
             try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
         }
         maybeEndVoiceAudio();
+        scheduleWakeRestart(600);
     }
 
     private void stopTtsSpeech() {
@@ -453,6 +550,8 @@ public class MainActivity extends Activity {
                     } else if (listenMode == MODE_STOP) {
                         Log.i("OlegTTS", "stop ready");
                         if (awaitingTtsStart) beginTtsSpeak();
+                    } else if (listenMode == MODE_WAKE) {
+                        Log.i("OlegTTS", "wake ready");
                     }
                 }
                 @Override public void onBeginningOfSpeech() {
@@ -478,6 +577,12 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onError(int error) {
                     int mode = listenMode;
+                    if (mode == MODE_WAKE) {
+                        listenMode = MODE_IDLE;
+                        Log.i("OlegTTS", "wake error " + error);
+                        scheduleWakeRestart(error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? 4000 : 250);
+                        return;
+                    }
                     if (mode == MODE_STOP) {
                         Log.i("OlegTTS", "stop error " + error);
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || speech == null) {
@@ -497,6 +602,7 @@ public class MainActivity extends Activity {
                     stopSilenceWatch();
                     listenMode = MODE_IDLE;
                     maybeEndVoiceAudio();
+                    scheduleWakeRestart(2500);
                     String msg;
                     if (error == SpeechRecognizer.ERROR_NO_MATCH) msg = "Не расслышал, попробуйте ещё раз";
                     else if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) msg = "Не дождался речи";
@@ -508,6 +614,24 @@ public class MainActivity extends Activity {
                 @Override public void onResults(Bundle results) {
                     int mode = listenMode;
                     ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (mode == MODE_WAKE) {
+                        Log.i("OlegTTS", "wake result " + list);
+                        listenMode = MODE_IDLE;
+                        cancelWakeRestart();
+                        String cmd = extractWakeCommand(list);
+                        if (cmd != null && !cmd.isEmpty()) {
+                            maybeEndVoiceAudio();
+                            js("if(window.onWakeCommand) window.onWakeCommand(" + JSONObject.quote(cmd) + ")");
+                        } else if (cmd != null) {
+                            // Wake word only: listen for the command itself.
+                            handler.postDelayed(() -> {
+                                if (listenMode == MODE_IDLE && !ttsSpeaking && !awaitingTtsStart) startRecognizer(MODE_MAIN);
+                            }, 80);
+                        } else {
+                            scheduleWakeRestart(150);
+                        }
+                        return;
+                    }
                     if (mode == MODE_STOP) {
                         Log.i("OlegTTS", "stop result " + list);
                         if (isStopCommand(list)) {
@@ -524,6 +648,7 @@ public class MainActivity extends Activity {
                     stopSilenceWatch();
                     listenMode = MODE_IDLE;
                     maybeEndVoiceAudio();
+                    scheduleWakeRestart(2500);
                     if (list != null && !list.isEmpty()) {
                         js("window.onVoiceResult(" + JSONObject.quote(list.get(0)) + ")");
                     } else {
@@ -535,6 +660,13 @@ public class MainActivity extends Activity {
                         ArrayList<String> list = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         Log.i("OlegTTS", "stop partial " + list);
                         if (isStopCommand(list)) handleVoiceStop();
+                    } else if (listenMode == MODE_WAKE) {
+                        ArrayList<String> list = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        if (!wakeFinalizing && containsWakeWord(list)) {
+                            wakeFinalizing = true;
+                            Log.i("OlegTTS", "wake partial " + list);
+                            try { if (speech != null) speech.stopListening(); } catch (Exception ignored) { }
+                        }
                     } else if (listenMode == MODE_MAIN && !mainEnding) {
                         lastVoiceAt = System.currentTimeMillis();
                     }
@@ -551,8 +683,9 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU");
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU");
-        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, mode == MODE_STOP ? 3 : 1);
-        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, mode == MODE_STOP);
+        boolean supportPartials = (mode == MODE_STOP || mode == MODE_WAKE);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, supportPartials ? 3 : 1);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, supportPartials);
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
         // Ask the recognizer to stop after ~2 seconds of silence.
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SILENCE_MS);
@@ -567,7 +700,8 @@ public class MainActivity extends Activity {
         }
         listenMode = mode;
         Log.i("OlegTTS", "startListening mode=" + mode);
-        if (mode == MODE_MAIN || mode == MODE_STOP) beginVoiceAudio();
+        if (mode == MODE_MAIN || mode == MODE_STOP || mode == MODE_WAKE) beginVoiceAudio();
+        if (mode == MODE_WAKE) wakeFinalizing = false;
         if (mode == MODE_MAIN) {
             voiceSeq++;
             speechHeard = false;
@@ -666,6 +800,7 @@ public class MainActivity extends Activity {
         stopTtsSpeech();
         try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
         maybeEndVoiceAudio();
+        scheduleWakeRestart(700);
         if (wasSpeaking) js("if (window.onSpeakStopped) window.onSpeakStopped()");
     }
 
@@ -701,7 +836,116 @@ public class MainActivity extends Activity {
                 if (granted) startMainVoiceWithDelay(0);
                 else js("window.onVoiceError('Разрешите доступ к микрофону в настройках')");
             }
+        } else if (requestCode == REQ_MEDIA_IMAGES) {
+            askCameraWithConsent();
         }
+    }
+
+    // ---------- Ray-Ban Meta camera via Visor VDK ----------
+
+    private void requestMediaPermissionThenCamera() {
+        String perm = Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.READ_MEDIA_IMAGES
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{perm}, REQ_MEDIA_IMAGES);
+        } else {
+            askCameraWithConsent();
+        }
+    }
+
+    private void askCameraWithConsent() {
+        final String text = pendingPhotoText == null ? "" : pendingPhotoText;
+        if (visorKit == null) { photoError(text, "Visor не установлен"); return; }
+        Log.i("OlegVisor", "takePhoto start, text=" + text);
+        visorKit.takePhoto(new VisorKit.PhotoCallback() {
+            @Override public void onPhoto(String captureJson) {
+                new Thread(() -> deliverPhoto(text, captureJson), "oleg-photo").start();
+            }
+            @Override public void onScopeNeeded() {
+                openVisorConsent();
+            }
+            @Override public void onError(String message) {
+                photoError(text, readableVisorError(message));
+            }
+        });
+    }
+
+    private void openVisorConsent() {
+        try {
+            Intent i = new Intent("com.macedonga.visor.kit.action.REQUEST_SCOPES");
+            i.setPackage("com.macedonga.visor");
+            i.putExtra("com.macedonga.visor.kit.extra.SCOPES", new String[]{"camera"});
+            startActivityForResult(i, REQ_VISOR_SCOPES);
+        } catch (Exception e) {
+            Log.i("OlegVisor", "consent err " + e);
+            photoError(pendingPhotoText == null ? "" : pendingPhotoText, "Не удалось открыть запрос доступа Visor");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VISOR_SCOPES) {
+            String[] held = data != null ? data.getStringArrayExtra("com.macedonga.visor.kit.extra.SCOPES") : null;
+            boolean ok = false;
+            if (held != null) {
+                for (String s : held) if ("camera".equals(s)) ok = true;
+            }
+            Log.i("OlegVisor", "scopes result code=" + resultCode + " held=" + (held == null ? "null" : java.util.Arrays.toString(held)));
+            if (ok) askCameraWithConsent();
+            else photoError(pendingPhotoText == null ? "" : pendingPhotoText, "Доступ к камере очков не выдан");
+        }
+    }
+
+    private String readableVisorError(String raw) {
+        if (raw == null) return "Ошибка камеры очков";
+        String low = raw.toLowerCase(Locale.ROOT);
+        if (low.contains("not_connected")) return "Очки не подключены — проверь Visor";
+        if (low.contains("busy")) return "Камера очков сейчас занята";
+        if (low.contains("scope")) return "Нужно разрешить доступ к камере очков";
+        if (low.contains("visor_missing")) return "Visor не установлен";
+        if (low.contains("visor_too_old")) return "Обнови Visor";
+        if (low.contains("not отвечает") || low.contains("visior") || low.contains("visор")) return raw;
+        return raw.length() > 160 ? raw.substring(0, 160) : raw;
+    }
+
+    private void deliverPhoto(String text, String captureJson) {
+        try {
+            String uriStr = new JSONObject(captureJson).optString("uri", "");
+            if (uriStr.isEmpty()) {
+                photoError(text, "Visor не вернул ссылку на фото");
+                return;
+            }
+            Uri uri = Uri.parse(uriStr);
+            Bitmap bmp;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new Exception("не удалось открыть файл");
+                bmp = BitmapFactory.decodeStream(in);
+            }
+            if (bmp == null) {
+                photoError(text, "Не удалось прочитать фото");
+                return;
+            }
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            float scale = Math.min(1f, 1024f / Math.max(w, h));
+            if (scale < 1f) {
+                bmp = Bitmap.createScaledBitmap(bmp, Math.round(w * scale), Math.round(h * scale), true);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out);
+            final String b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+            Log.i("OlegVisor", "photo ready " + bmp.getWidth() + "x" + bmp.getHeight() + " bytes=" + out.size() + " uri=" + uriStr);
+            js("if(window.onPhotoReady) window.onPhotoReady(" + JSONObject.quote(text) + "," + JSONObject.quote(b64) + ",'image/jpeg')");
+        } catch (Exception e) {
+            Log.i("OlegVisor", "deliverPhoto err " + e);
+            photoError(text, "Не удалось обработать фото: " + e.getMessage());
+        }
+    }
+
+    private void photoError(String text, String message) {
+        Log.i("OlegVisor", "photo error: " + message);
+        js("if(window.onPhotoError) window.onPhotoError(" + JSONObject.quote(text == null ? "" : text) + "," + JSONObject.quote(message == null ? "" : message) + ")");
     }
 
     private void js(final String code) {
@@ -723,6 +967,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (tts != null && ttsReady) {
                     try {
+                        boolean wasWake = stopWakeIfActiveAndReport();
                         cancelStopRestart();
                         cancelPendingTts();
                         if (listenMode == MODE_STOP) {
@@ -756,10 +1001,27 @@ public class MainActivity extends Activity {
                             }
                         };
                         // Give Bluetooth SCO a moment to connect so TTS and the mic go through the glasses.
-                        if (bt) handler.postDelayed(prep, 600); else prep.run();
+                        long prepDelay = bt ? 600 : (wasWake ? 180 : 0);
+                        if (prepDelay > 0) handler.postDelayed(prep, prepDelay); else prep.run();
                     } catch (Exception ignored) {
                     }
                 }
+            });
+        }
+
+        @JavascriptInterface
+        public void takePhotoAndAsk(final String text) {
+            runOnUiThread(() -> {
+                boolean wasWake = stopWakeIfActiveAndReport();
+                try { stopTtsSpeech(); } catch (Exception ignored) { }
+                cancelStopRestart();
+                if (listenMode != MODE_IDLE || wasWake) {
+                    listenMode = MODE_IDLE;
+                    stopSilenceWatch();
+                    try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
+                }
+                pendingPhotoText = text == null ? "" : text;
+                requestMediaPermissionThenCamera();
             });
         }
 
@@ -773,13 +1035,15 @@ public class MainActivity extends Activity {
                     try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
                 }
                 maybeEndVoiceAudio();
+                scheduleWakeRestart(500);
             });
         }
 
         @JavascriptInterface
         public void startVoice() {
             runOnUiThread(() -> {
-                boolean hadActive = (listenMode != MODE_IDLE) || ttsSpeaking || awaitingTtsStart;
+                boolean wasWake = stopWakeIfActiveAndReport();
+                boolean hadActive = (listenMode != MODE_IDLE) || ttsSpeaking || awaitingTtsStart || wasWake;
                 stopTtsSpeech();
                 cancelStopRestart();
                 if (hadActive) {
@@ -804,6 +1068,26 @@ public class MainActivity extends Activity {
                 }
                 if (listenMode == MODE_MAIN) listenMode = MODE_IDLE;
                 maybeEndVoiceAudio();
+                scheduleWakeRestart(800);
+            });
+        }
+
+        @JavascriptInterface
+        public void resumeWake() {
+            runOnUiThread(() -> scheduleWakeRestart(700));
+        }
+
+        @JavascriptInterface
+        public void setWakeEnabled(final boolean on) {
+            runOnUiThread(() -> {
+                wakeEnabled = on;
+                Log.i("OlegTTS", "wakeEnabled=" + on);
+                if (!on) {
+                    stopWakeIfActive();
+                    maybeEndVoiceAudio();
+                } else {
+                    scheduleWakeRestart(300);
+                }
             });
         }
 
@@ -826,7 +1110,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        try { stopBargeIn(); cancelPendingTts(); cancelStopRestart(); stopSilenceWatch(); endVoiceAudio(); } catch (Exception ignored) { }
+        try { stopBargeIn(); cancelPendingTts(); cancelWakeRestart(); cancelStopRestart(); stopSilenceWatch(); endVoiceAudio(); } catch (Exception ignored) { }
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Exception ignored) { }
         try { if (speech != null) speech.destroy(); } catch (Exception ignored) { }
         try { if (web != null) web.destroy(); } catch (Exception ignored) { }
