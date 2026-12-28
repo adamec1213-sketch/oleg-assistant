@@ -389,6 +389,38 @@ def transcribe_audio(audio: dict) -> str:
     return parts_text(content.get("parts", [])).strip().strip('"').strip()
 
 
+def meeting_turn(conn: sqlite3.Connection, session_id: str, audio: dict, duration: int = 0) -> str:
+    data = str(audio.get("data") or "")
+    mime = str(audio.get("mime") or "audio/wav")
+    if data.startswith("data:") and "," in data:
+        head, data = data.split(",", 1)
+        mime = head[5:].split(";")[0] or "audio/wav"
+    if not data:
+        raise RuntimeError("empty audio")
+    prompt = (
+        "Ты — Олег, персональный ассистент. Ниже запись встречи или разговора. "
+        "Сделай структурированный итог на русском: 1) Краткое резюме (2–4 предложения). "
+        "2) Ключевые договорённости и решения. 3) Задачи: кто, что, срок — если есть. "
+        "4) Важные цифры и детали. Пиши кратко и по делу, без воды."
+    )
+    contents = [{
+        "role": "user",
+        "parts": [
+            {"text": prompt},
+            {"inlineData": {"mimeType": mime, "data": data}},
+        ],
+    }]
+    content = gemini_request(contents, use_tools=False)
+    text = parts_text(content.get("parts", [])).strip() or "Не удалось разобрать запись."
+    minutes = max(1, round(duration / 60))
+    add_message(conn, session_id, "user", f"🎙 Запись встречи ({minutes} мин)")
+    add_message(conn, session_id, "assistant", text)
+    when = dt.datetime.now().strftime("%d.%m.%Y %H:%M")
+    conn.execute("INSERT INTO notes(text, created_at) VALUES (?, ?)", (f"Встреча {when}:\n{text}"[:8000], now_ms()))
+    conn.commit()
+    return text
+
+
 def state_snapshot(conn: sqlite3.Connection, session_id: str) -> dict:
     return {
         "session_id": session_id,
@@ -448,6 +480,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/v1/meeting":
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                sid = str(body.get("session_id") or "").strip() or uuid.uuid4().hex
+                audio = body.get("audio") if isinstance(body.get("audio"), dict) else {}
+                duration = int(body.get("duration") or 0)
+                with db_connect() as conn:
+                    reply = meeting_turn(conn, sid, audio, duration)
+                    snapshot = state_snapshot(conn, sid)
+                self.send_json(200, {"session_id": sid, "reply": reply, "state": snapshot})
+            except Exception as exc:
+                self.send_json(502, {"error": str(exc)})
+            return
         if parsed.path == "/v1/transcribe":
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)

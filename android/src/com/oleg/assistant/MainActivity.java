@@ -28,6 +28,7 @@ import android.util.Base64;
 import android.util.Log;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -47,6 +48,7 @@ public class MainActivity extends Activity {
     private static final int REQ_VISOR_SCOPES = 57;
     private static final int REQ_MEDIA_IMAGES = 58;
     private static final int REQ_NOTIF = 59;
+    private static final int REQ_FILE_CHOOSER = 60;
     private static final int MODE_IDLE = 0;
     private static final int MODE_MAIN = 1;
     private static final int MODE_STOP = 2;
@@ -88,6 +90,10 @@ public class MainActivity extends Activity {
     private boolean scoOn = false;
     private VisorKit visorKit;
     private String pendingPhotoText = null;
+    private volatile boolean meetingRecording = false;
+    private Thread meetingThread;
+    private ByteArrayOutputStream meetingPcm;
+    private ValueCallback<Uri[]> filePathCallback;
     private boolean wakeEnabled = true;
     private boolean wakeForeground = false;
     private Runnable wakeRestart;
@@ -124,7 +130,23 @@ public class MainActivity extends Activity {
         }
         web.addJavascriptInterface(new Bridge(), "Android");
         web.setWebViewClient(new WebViewClient());
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                filePathCallback = callback;
+                try {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    startActivityForResult(Intent.createChooser(i, "Выберите файл"), REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
+        });
         root.addView(web, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
@@ -1093,7 +1115,85 @@ public class MainActivity extends Activity {
             Log.i("OlegVisor", "scopes result code=" + resultCode + " held=" + (held == null ? "null" : java.util.Arrays.toString(held)));
             if (ok) askCameraWithConsent();
             else photoError(pendingPhotoText == null ? "" : pendingPhotoText, "Доступ к камере очков не выдан");
+        } else if (requestCode == REQ_FILE_CHOOSER) {
+            Uri[] res = null;
+            if (data != null && data.getData() != null) res = new Uri[]{data.getData()};
+            if (filePathCallback != null) {
+                filePathCallback.onReceiveValue(res);
+                filePathCallback = null;
+            }
         }
+    }
+
+    // ---------- Meeting recording ----------
+
+    private void startMeetingRecording() {
+        if (meetingRecording) return;
+        stopWakeIfActiveAndReport();
+        stopBargeIn();
+        stopTtsSpeech();
+        cancelStopRestart();
+        if (listenMode != MODE_IDLE) {
+            listenMode = MODE_IDLE;
+            try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
+        }
+        endVoiceAudio(); // release Bluetooth SCO so the phone's own microphone records the room
+        meetingPcm = new ByteArrayOutputStream();
+        meetingRecording = true;
+        meetingThread = new Thread(this::meetingLoop, "oleg-meeting");
+        meetingThread.start();
+        Log.i("OlegTTS", "meeting start");
+    }
+
+    private void meetingLoop() {
+        AudioRecord rec = null;
+        try {
+            int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (min <= 0) min = 3200;
+            rec = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, 6400));
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                meetingRecording = false;
+                js("if(window.onMeetingError) window.onMeetingError('Микрофон недоступен')");
+                return;
+            }
+            rec.startRecording();
+            short[] buf = new short[4000]; // 250 ms
+            long start = SystemClock.elapsedRealtime();
+            while (meetingRecording && SystemClock.elapsedRealtime() - start < 5 * 60 * 1000L) {
+                int n = rec.read(buf, 0, buf.length);
+                if (n > 0 && meetingPcm != null) writePcm(meetingPcm, buf, n);
+            }
+        } catch (Exception e) {
+            Log.i("OlegTTS", "meeting err " + e);
+        } finally {
+            if (rec != null) {
+                try { rec.stop(); } catch (Exception ignored) { }
+                try { rec.release(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    private void stopMeetingRecording(final boolean send) {
+        if (!meetingRecording && meetingThread == null) return;
+        meetingRecording = false;
+        Thread t = meetingThread;
+        meetingThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            try { t.join(800); } catch (Exception ignored) { }
+        }
+        byte[] pcm = meetingPcm != null ? meetingPcm.toByteArray() : new byte[0];
+        meetingPcm = null;
+        if (!send) return;
+        int secs = Math.max(1, pcm.length / 32000);
+        if (pcm.length < 8000) {
+            js("if(window.onMeetingError) window.onMeetingError('Слишком короткая запись')");
+            return;
+        }
+        byte[] wav = makeWav(pcm, 16000);
+        String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
+        Log.i("OlegTTS", "meeting done bytes=" + pcm.length + " sec=" + secs);
+        js("if(window.onMeetingReady) window.onMeetingReady(" + JSONObject.quote(b64) + ",'audio/wav'," + secs + ")");
     }
 
     private String readableVisorError(String raw) {
@@ -1271,6 +1371,24 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startMeeting() {
+            runOnUiThread(() -> startMeetingRecording());
+        }
+
+        @JavascriptInterface
+        public void stopMeeting() {
+            runOnUiThread(() -> stopMeetingRecording(true));
+        }
+
+        @JavascriptInterface
+        public void cancelMeeting() {
+            runOnUiThread(() -> {
+                stopMeetingRecording(false);
+                scheduleWakeRestart(500);
+            });
+        }
+
+        @JavascriptInterface
         public void syncNotifications(final String json) {
             try { NotificationHelper.syncSchedule(getApplicationContext(), json); }
             catch (Exception e) { Log.i("OlegTTS", "syncNotifications err " + e); }
@@ -1314,7 +1432,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        try { stopBargeIn(); stopWakeVad(); cancelPendingTts(); cancelWakeRestart(); cancelStopRestart(); stopSilenceWatch(); endVoiceAudio(); } catch (Exception ignored) { }
+        try { meetingRecording = false; stopBargeIn(); stopWakeVad(); cancelPendingTts(); cancelWakeRestart(); cancelStopRestart(); stopSilenceWatch(); endVoiceAudio(); } catch (Exception ignored) { }
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Exception ignored) { }
         try { if (speech != null) speech.destroy(); } catch (Exception ignored) { }
         try { if (web != null) web.destroy(); } catch (Exception ignored) { }
