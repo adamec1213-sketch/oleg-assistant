@@ -80,6 +80,9 @@ public class MainActivity extends Activity {
     private AudioRecord bargeRecord;
     private Thread bargeThread;
     private volatile boolean bargeRunning = false;
+    private AudioRecord wakeRecord;
+    private Thread wakeThread;
+    private volatile boolean wakeVadRunning = false;
     private AudioManager audioManager;
     private boolean scoOn = false;
     private VisorKit visorKit;
@@ -213,7 +216,11 @@ public class MainActivity extends Activity {
     }
 
     private void maybeEndVoiceAudio() {
-        if (listenMode == MODE_IDLE && !ttsSpeaking && !awaitingTtsStart) endVoiceAudio();
+        if (listenMode == MODE_IDLE && !ttsSpeaking && !awaitingTtsStart) {
+            // Keep the headset audio route alive while wake word is listening, so it doesn't flip A2DP <-> SCO after every answer.
+            if (wakeEnabled && wakeForeground && hasBluetoothAudio()) beginVoiceAudio();
+            else endVoiceAudio();
+        }
     }
 
     // ---------- Wake word «Олег» ----------
@@ -229,15 +236,20 @@ public class MainActivity extends Activity {
         stopWakeIfActiveAndReport();
     }
 
-    /** Stops the wake listener if it is running; returns true when it was. */
+    /** Stops the wake listener (recognizer or level detector); returns true when something was running. */
     private boolean stopWakeIfActiveAndReport() {
         cancelWakeRestart();
+        boolean had = false;
+        if (wakeRecord != null || wakeThread != null) {
+            stopWakeVad();
+            had = true;
+        }
         if (listenMode == MODE_WAKE) {
             listenMode = MODE_IDLE;
             try { if (speech != null) speech.cancel(); } catch (Exception ignored) { }
-            return true;
+            had = true;
         }
-        return false;
+        return had;
     }
 
     private void scheduleWakeRestart(long delayMs) {
@@ -247,9 +259,113 @@ public class MainActivity extends Activity {
         wakeRestart = () -> {
             wakeRestart = null;
             if (!wakeEnabled || !wakeForeground || listenMode != MODE_IDLE || ttsSpeaking || awaitingTtsStart) return;
-            startRecognizer(MODE_WAKE);
+            startWakeListener();
         };
         handler.postDelayed(wakeRestart, delayMs);
+    }
+
+    /** Idle wake listener. With a Bluetooth headset use the microphone level, so the glasses don't beep every few seconds. */
+    private void startWakeListener() {
+        if (!wakeEnabled || !wakeForeground) return;
+        if (listenMode != MODE_IDLE || ttsSpeaking || awaitingTtsStart) return;
+        if (hasBluetoothAudio()) {
+            beginVoiceAudio();
+            startWakeVad();
+        } else {
+            startRecognizer(MODE_WAKE);
+        }
+    }
+
+    private void startWakeVad() {
+        stopWakeVad();
+        try {
+            int minBuf = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) minBuf = 3200;
+            wakeRecord = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 6400));
+            if (wakeRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+                try { wakeRecord.release(); } catch (Exception ignored) { }
+                wakeRecord = null;
+                Log.i("OlegTTS", "wake vad init failed, fallback to recognizer");
+                startRecognizer(MODE_WAKE);
+                return;
+            }
+            wakeVadRunning = true;
+            wakeRecord.startRecording();
+            Log.i("OlegTTS", "wake vad start");
+            wakeThread = new Thread(this::wakeVadLoop, "oleg-wake-vad");
+            wakeThread.start();
+        } catch (Exception e) {
+            Log.i("OlegTTS", "wake vad err " + e);
+            stopWakeVad();
+            startRecognizer(MODE_WAKE);
+        }
+    }
+
+    private void stopWakeVad() {
+        wakeVadRunning = false;
+        AudioRecord rec = wakeRecord;
+        if (rec != null) {
+            try { rec.stop(); } catch (Exception ignored) { }
+        }
+        Thread t = wakeThread;
+        wakeThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            try { t.join(250); } catch (Exception ignored) { }
+        }
+        if (rec != null) {
+            try { rec.release(); } catch (Exception ignored) { }
+        }
+        wakeRecord = null;
+    }
+
+    private void wakeVadLoop() {
+        short[] buf = new short[320];
+        double fast = 0.0, slow = 0.0;
+        int warm = 0, hot = 0;
+        long lastLog = 0;
+        AudioRecord rec = wakeRecord;
+        if (rec == null) return;
+        while (wakeVadRunning) {
+            int n;
+            try { n = rec.read(buf, 0, buf.length); } catch (Exception e) { break; }
+            if (n <= 0) {
+                if (n < 0) break;
+                continue;
+            }
+            double sum = 0.0;
+            for (int i = 0; i < n; i++) {
+                double v = buf[i] / 32768.0;
+                sum += v * v;
+            }
+            double rms = Math.sqrt(sum / n);
+            if (warm < 25) {
+                slow = (warm == 0) ? rms : slow * 0.8 + rms * 0.2;
+                fast = (warm == 0) ? rms : fast * 0.7 + rms * 0.3;
+                warm++;
+            } else {
+                fast = fast * 0.72 + rms * 0.28;
+                double threshold = slow * 1.7 + 0.006;
+                if (fast > threshold && rms > slow * 1.3) hot++; else hot = Math.max(0, hot - 1);
+                if (hot == 0) slow = slow * 0.985 + rms * 0.015;
+                if (hot >= 7) {
+                    Log.i("OlegTTS", "wake vad trigger rms=" + Math.round(rms * 1000) + " fast=" + Math.round(fast * 1000) + " slow=" + Math.round(slow * 1000));
+                    runOnUiThread(() -> {
+                        if (listenMode == MODE_IDLE && wakeEnabled && wakeForeground && !ttsSpeaking && !awaitingTtsStart) {
+                            stopWakeVad();
+                            startRecognizer(MODE_WAKE);
+                        }
+                    });
+                    break;
+                }
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastLog >= 400) {
+                lastLog = now;
+                Log.i("OlegTTS", "wake rms=" + Math.round(rms * 1000) + " fast=" + Math.round(fast * 1000)
+                        + " slow=" + Math.round(slow * 1000) + " hot=" + hot);
+            }
+        }
     }
 
     private boolean containsWakeWord(ArrayList<String> list) {
@@ -291,7 +407,7 @@ public class MainActivity extends Activity {
         wakeForeground = false;
         cancelWakeRestart();
         boolean wasWake = stopWakeIfActiveAndReport();
-        if (wasWake) maybeEndVoiceAudio();
+        maybeEndVoiceAudio();
         super.onPause();
     }
 
@@ -375,6 +491,8 @@ public class MainActivity extends Activity {
         if (id == null || activeUtteranceId == null || !activeUtteranceId.equals(id)) return;
         Log.i("OlegTTS", "started " + id);
         ttsSpeaking = true;
+        // With a Bluetooth headset the local level detector stops playback; no Google listener restarts (and no beeps in the glasses).
+        if (hasBluetoothAudio()) return;
         if (listenMode == MODE_MAIN || listenMode == MODE_STOP) return;
         stopAttempts = 0;
         scheduleStopRestart(0);
@@ -628,7 +746,7 @@ public class MainActivity extends Activity {
                                 if (listenMode == MODE_IDLE && !ttsSpeaking && !awaitingTtsStart) startRecognizer(MODE_MAIN);
                             }, 80);
                         } else {
-                            scheduleWakeRestart(150);
+                            scheduleWakeRestart(700);
                         }
                         return;
                     }
@@ -984,7 +1102,7 @@ public class MainActivity extends Activity {
                         if (bt) beginVoiceAudio();
                         Runnable prep = () -> {
                             if (!id.equals(activeUtteranceId) || !ttsSpeaking) return;
-                            if (speech == null || listenMode == MODE_MAIN) {
+                            if (speech == null || listenMode == MODE_MAIN || hasBluetoothAudio()) {
                                 beginTtsSpeak();
                             } else {
                                 // Prepare the stop-command listener first, start speaking as soon as it is ready.
@@ -1110,7 +1228,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        try { stopBargeIn(); cancelPendingTts(); cancelWakeRestart(); cancelStopRestart(); stopSilenceWatch(); endVoiceAudio(); } catch (Exception ignored) { }
+        try { stopBargeIn(); stopWakeVad(); cancelPendingTts(); cancelWakeRestart(); cancelStopRestart(); stopSilenceWatch(); endVoiceAudio(); } catch (Exception ignored) { }
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Exception ignored) { }
         try { if (speech != null) speech.destroy(); } catch (Exception ignored) { }
         try { if (web != null) web.destroy(); } catch (Exception ignored) { }
