@@ -208,6 +208,20 @@ def all_notes(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def all_tasks(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, title, due_at, done FROM tasks ORDER BY (due_at IS NULL), due_at, id"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def all_reminders(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, text, remind_at, done FROM reminders ORDER BY (remind_at IS NULL), remind_at, id"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def active_reminders(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT id, text, remind_at, done FROM reminders WHERE done=0 ORDER BY id"
@@ -355,14 +369,34 @@ def chat_turn(conn: sqlite3.Connection, session_id: str, message: str, image: di
     return text
 
 
+def transcribe_audio(audio: dict) -> str:
+    """Распознаёт короткую голосовую фразу (wake word) через Gemini."""
+    data = str(audio.get("data") or "")
+    if not data:
+        return ""
+    mime = str(audio.get("mime") or "audio/wav")
+    if data.startswith("data:") and "," in data:
+        head, data = data.split(",", 1)
+        mime = head[5:].split(";")[0] or "audio/wav"
+    contents = [{
+        "role": "user",
+        "parts": [
+            {"text": "Распознай короткую фразу из этого аудио (русский язык). Верни только распознанный текст, без кавычек и пояснений. Если речи нет — верни пустую строку."},
+            {"inlineData": {"mimeType": mime, "data": data}},
+        ],
+    }]
+    content = gemini_request(contents, use_tools=False)
+    return parts_text(content.get("parts", [])).strip().strip('"').strip()
+
+
 def state_snapshot(conn: sqlite3.Connection, session_id: str) -> dict:
     return {
         "session_id": session_id,
         "messages": history(conn, session_id, limit=100),
         "shopping": shopping_list(conn),
-        "tasks": active_tasks(conn),
+        "tasks": all_tasks(conn),
         "notes": all_notes(conn),
-        "reminders": active_reminders(conn),
+        "reminders": all_reminders(conn),
     }
 
 
@@ -414,6 +448,65 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/v1/transcribe":
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                audio = body.get("audio") if isinstance(body.get("audio"), dict) else {}
+                text = transcribe_audio(audio)
+                print(f"[transcribe] {text!r}", flush=True)
+                self.send_json(200, {"text": text})
+            except Exception as exc:
+                self.send_json(502, {"error": str(exc)})
+            return
+        if parsed.path in ("/v1/check", "/v1/delete", "/v1/add"):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                kind = str(body.get("kind") or "")
+                tables = {"shopping": "list_items", "tasks": "tasks", "notes": "notes", "reminders": "reminders"}
+                if kind not in tables:
+                    self.send_json(400, {"error": "bad kind"})
+                    return
+                with db_connect() as conn:
+                    if parsed.path == "/v1/add":
+                        text = str(body.get("text") or "").strip()
+                        if not text:
+                            self.send_json(400, {"error": "empty text"})
+                            return
+                        ts = now_ms()
+                        if kind == "shopping":
+                            qty = str(body.get("quantity") or "").strip() or None
+                            conn.execute("INSERT INTO list_items(list_name, text, quantity, created_at) VALUES ('shopping', ?, ?, ?)", (text, qty, ts))
+                        elif kind == "tasks":
+                            due = str(body.get("due_at") or "").strip() or None
+                            conn.execute("INSERT INTO tasks(title, due_at, created_at) VALUES (?, ?, ?)", (text, due, ts))
+                        elif kind == "notes":
+                            conn.execute("INSERT INTO notes(text, created_at) VALUES (?, ?)", (text, ts))
+                        else:
+                            when = str(body.get("remind_at") or "").strip() or None
+                            if not when:
+                                self.send_json(400, {"error": "remind_at required"})
+                                return
+                            conn.execute("INSERT INTO reminders(text, remind_at, created_at) VALUES (?, ?, ?)", (text, when, ts))
+                    else:
+                        item_id = int(body.get("id") or 0)
+                        if item_id <= 0:
+                            self.send_json(400, {"error": "bad id"})
+                            return
+                        table = tables[kind]
+                        if parsed.path == "/v1/check":
+                            conn.execute(f"UPDATE {table} SET done=? WHERE id=?", (1 if body.get("done") else 0, item_id))
+                        else:
+                            conn.execute(f"DELETE FROM {table} WHERE id=?", (item_id,))
+                    conn.commit()
+                    sid = str(body.get("session_id") or "")
+                    self.send_json(200, state_snapshot(conn, sid))
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
         if parsed.path != "/v1/chat":
             self.send_json(404, {"error": "not found"})
             return

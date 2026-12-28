@@ -46,12 +46,13 @@ public class MainActivity extends Activity {
     private static final int PERM_AUDIO = 41;
     private static final int REQ_VISOR_SCOPES = 57;
     private static final int REQ_MEDIA_IMAGES = 58;
+    private static final int REQ_NOTIF = 59;
     private static final int MODE_IDLE = 0;
     private static final int MODE_MAIN = 1;
     private static final int MODE_STOP = 2;
     private static final int MODE_WAKE = 3;
     private static final long SILENCE_MS = 2000L;
-    private static final Pattern WAKE_WORD = Pattern.compile("(?iu)\\b(олег|олек)\\b");
+    private static final Pattern WAKE_WORD = Pattern.compile("(?iu)\\b(олег|олек|лег)\\b");
     private static final Pattern STOP_WORDS = Pattern.compile(
             "(?iu)\\b(стоп|хватит|достаточно|замолчи|прекрати|перестань|тихо|молчи|стой|хорош|отмена|stop)\\b");
     private static final Pattern TOP_MISHEAR = Pattern.compile("(?iu)^(топ|стоп)(\\s+(топ|стоп))*$");
@@ -136,6 +137,10 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, PERM_AUDIO);
         }
+        NotificationHelper.ensureChannels(this);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
 
         web.loadUrl("file:///android_asset/index.html");
     }
@@ -170,16 +175,17 @@ public class MainActivity extends Activity {
     }
 
     private void beginVoiceAudio() {
-        if (audioManager == null || scoOn) return;
+        if (audioManager == null) return;
         if (!hasBluetoothAudio()) return;
         try {
-            logAudioDevices("audio before bt");
-            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                AudioDeviceInfo sco = null;
-                for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                    if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { sco = d; break; }
-                }
+            AudioDeviceInfo sco = null;
+            for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { sco = d; break; }
+            }
+            boolean wasOn = scoOn;
+            if (!wasOn) {
+                logAudioDevices("audio before bt");
+                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
                 if (sco != null) {
                     boolean ok = audioManager.setCommunicationDevice(sco);
                     Log.i("OlegTTS", "setCommunicationDevice sco=" + ok);
@@ -187,12 +193,12 @@ public class MainActivity extends Activity {
                     audioManager.startBluetoothSco();
                     audioManager.setBluetoothScoOn(true);
                 }
-            } else {
-                audioManager.startBluetoothSco();
-                audioManager.setBluetoothScoOn(true);
+                scoOn = true;
+                Log.i("OlegTTS", "voice audio -> bluetooth headset");
+            } else if (sco != null) {
+                // Re-assert the route: SCO may have been dropped while recording paused.
+                audioManager.setCommunicationDevice(sco);
             }
-            scoOn = true;
-            Log.i("OlegTTS", "voice audio -> bluetooth headset");
         } catch (Exception e) {
             Log.i("OlegTTS", "beginVoiceAudio err " + e);
         }
@@ -319,9 +325,44 @@ public class MainActivity extends Activity {
         wakeRecord = null;
     }
 
+    private static void writePcm(java.io.ByteArrayOutputStream out, short[] data, int len) {
+        for (int i = 0; i < len; i++) {
+            int v = data[i];
+            out.write(v & 0xff);
+            out.write((v >> 8) & 0xff);
+        }
+    }
+
+    private static byte[] makeWav(byte[] pcm, int rate) {
+        int dataLen = pcm.length;
+        byte[] wav = new byte[44 + dataLen];
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(wav).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes());
+        b.putInt(36 + dataLen);
+        b.put("WAVE".getBytes());
+        b.put("fmt ".getBytes());
+        b.putInt(16);
+        b.putShort((short) 1);
+        b.putShort((short) 1);
+        b.putInt(rate);
+        b.putInt(rate * 2);
+        b.putShort((short) 2);
+        b.putShort((short) 16);
+        b.put("data".getBytes());
+        b.putInt(dataLen);
+        b.put(pcm);
+        return wav;
+    }
+
     private void wakeVadLoop() {
-        short[] buf = new short[320];
-        double fast = 0.0, slow = 0.0;
+        final int FRAME = 320; // 20 ms at 16 kHz
+        short[] buf = new short[FRAME];
+        final java.util.ArrayDeque<short[]> pre = new java.util.ArrayDeque<>();
+        java.io.ByteArrayOutputStream pcm = null;
+        boolean recording = false;
+        int silentFrames = 0;
+        int recFrames = 0;
+        double slow = 0.0;
         int warm = 0, hot = 0;
         long lastLog = 0;
         AudioRecord rec = wakeRecord;
@@ -339,31 +380,60 @@ public class MainActivity extends Activity {
                 sum += v * v;
             }
             double rms = Math.sqrt(sum / n);
-            if (warm < 25) {
-                slow = (warm == 0) ? rms : slow * 0.8 + rms * 0.2;
-                fast = (warm == 0) ? rms : fast * 0.7 + rms * 0.3;
-                warm++;
+            short[] frame = java.util.Arrays.copyOf(buf, n);
+            if (!recording) {
+                if (warm < 25) {
+                    slow = (warm == 0) ? rms : slow * 0.8 + rms * 0.2;
+                    warm++;
+                } else if (rms <= slow * 1.4 + 0.003) {
+                    slow = slow * 0.985 + rms * 0.015;
+                }
+                pre.addLast(frame);
+                if (pre.size() > 25) pre.removeFirst(); // 0.5 s pre-roll so the start of «Олег» is never lost
+                double thr = slow * 1.8 + 0.008;
+                if (warm >= 15 && rms > thr) hot++; else hot = Math.max(0, hot - 1);
+                if (hot >= 3) {
+                    recording = true;
+                    silentFrames = 0;
+                    recFrames = 0;
+                    hot = 0;
+                    pcm = new java.io.ByteArrayOutputStream();
+                    for (short[] f : pre) writePcm(pcm, f, f.length);
+                    recFrames += pre.size();
+                    pre.clear();
+                    Log.i("OlegTTS", "wake capture start rms=" + Math.round(rms * 1000) + " slow=" + Math.round(slow * 1000));
+                }
             } else {
-                fast = fast * 0.72 + rms * 0.28;
-                double threshold = slow * 1.7 + 0.006;
-                if (fast > threshold && rms > slow * 1.3) hot++; else hot = Math.max(0, hot - 1);
-                if (hot == 0) slow = slow * 0.985 + rms * 0.015;
-                if (hot >= 7) {
-                    Log.i("OlegTTS", "wake vad trigger rms=" + Math.round(rms * 1000) + " fast=" + Math.round(fast * 1000) + " slow=" + Math.round(slow * 1000));
-                    runOnUiThread(() -> {
-                        if (listenMode == MODE_IDLE && wakeEnabled && wakeForeground && !ttsSpeaking && !awaitingTtsStart) {
-                            stopWakeVad();
-                            startRecognizer(MODE_WAKE);
-                        }
-                    });
-                    break;
+                writePcm(pcm, frame, n);
+                recFrames++;
+                double quietThr = slow * 1.25 + 0.004;
+                if (rms < quietThr) silentFrames++; else silentFrames = 0;
+                boolean done = (recFrames >= 45 && silentFrames >= 28) || recFrames >= 300; // 0.56 s silence or 6 s max
+                if (done) {
+                    byte[] data = pcm.toByteArray();
+                    recording = false;
+                    if (data.length >= 8000) { // at least 0.25 s
+                        byte[] wav = makeWav(data, 16000);
+                        final String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
+                        Log.i("OlegTTS", "wake capture done bytes=" + data.length + " frames=" + recFrames);
+                        runOnUiThread(() -> {
+                            if (wakeEnabled && wakeForeground) {
+                                stopWakeVad();
+                                js("if(window.onWakeAudio) window.onWakeAudio(" + JSONObject.quote(b64) + ",'audio/wav')");
+                            }
+                        });
+                        break;
+                    }
+                    pcm = null;
+                    pre.clear();
+                    hot = 0;
                 }
             }
             long now = SystemClock.elapsedRealtime();
-            if (now - lastLog >= 400) {
+            if (now - lastLog >= 600) {
                 lastLog = now;
-                Log.i("OlegTTS", "wake rms=" + Math.round(rms * 1000) + " fast=" + Math.round(fast * 1000)
-                        + " slow=" + Math.round(slow * 1000) + " hot=" + hot);
+                Log.i("OlegTTS", "wake rms=" + Math.round(rms * 1000) + " slow=" + Math.round(slow * 1000)
+                        + " hot=" + hot + " rec=" + recording);
             }
         }
     }
@@ -400,6 +470,7 @@ public class MainActivity extends Activity {
         super.onResume();
         wakeForeground = true;
         scheduleWakeRestart(900);
+        js("if(window.onNativeResume) window.onNativeResume()");
     }
 
     @Override
@@ -547,7 +618,18 @@ public class MainActivity extends Activity {
             Log.i("OlegTTS", "ttsBeginSpeak " + id);
             beginVoiceAudio();
             startBargeIn();
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
+            final String speakId = id;
+            Runnable doSpeak = () -> {
+                if (!speakId.equals(activeUtteranceId) || !ttsSpeaking) return;
+                try {
+                    Log.i("OlegTTS", "ttsSpeakNow " + speakId);
+                    tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, speakId);
+                } catch (Exception e) {
+                    Log.i("OlegTTS", "tts speak error " + e);
+                }
+            };
+            // Give Bluetooth SCO / the recorder a moment to settle, so the first words are not swallowed.
+            if (hasBluetoothAudio()) handler.postDelayed(doSpeak, 300); else doSpeak.run();
         } catch (Exception e) {
             Log.i("OlegTTS", "tts speak error " + e);
             stopTtsSpeech();
@@ -628,14 +710,14 @@ public class MainActivity extends Activity {
                 warm++;
             } else {
                 fast = fast * 0.72 + rms * 0.28;
-                double threshold = slow * 1.8 + 0.012;
-                if (fast > threshold && rms > slow * 1.35) {
+                double threshold = slow * 1.5 + 0.004;
+                if (fast > threshold && rms > slow * 1.2 + 0.003) {
                     hot++;
                 } else {
                     hot = Math.max(0, hot - 1);
                 }
                 if (hot == 0) slow = slow * 0.985 + rms * 0.015;
-                if (hot >= 8) {
+                if (hot >= 4) {
                     Log.i("OlegTTS", "barge trigger rms=" + Math.round(rms * 1000) + " fast=" + Math.round(fast * 1000) + " slow=" + Math.round(slow * 1000));
                     runOnUiThread(() -> {
                         if (ttsSpeaking || awaitingTtsStart) handleVoiceStop();
@@ -805,9 +887,10 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, supportPartials ? 3 : 1);
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, supportPartials);
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
-        // Ask the recognizer to stop after ~2 seconds of silence.
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SILENCE_MS);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+        // Longer silence windows for wake/stop sessions keep them alive (and quiet in the glasses) for longer.
+        long completeSilence = (mode == MODE_STOP || mode == MODE_WAKE) ? 20000L : SILENCE_MS;
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, completeSilence);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, Math.min(completeSilence, 1500L));
         return intent;
     }
 
@@ -845,7 +928,7 @@ public class MainActivity extends Activity {
             return;
         }
         listenMode = MODE_IDLE;
-        if (delayMs <= 0 && hasBluetoothAudio()) delayMs = 700; // let Bluetooth SCO connect before recording
+        if (delayMs <= 0 && hasBluetoothAudio() && !scoOn) delayMs = 700; // let Bluetooth SCO connect before recording
         final long d = delayMs;
         handler.postDelayed(() -> {
             if (listenMode == MODE_IDLE) startRecognizer(MODE_MAIN);
@@ -1188,6 +1271,12 @@ public class MainActivity extends Activity {
                 maybeEndVoiceAudio();
                 scheduleWakeRestart(800);
             });
+        }
+
+        @JavascriptInterface
+        public void syncNotifications(final String json) {
+            try { NotificationHelper.syncSchedule(getApplicationContext(), json); }
+            catch (Exception e) { Log.i("OlegTTS", "syncNotifications err " + e); }
         }
 
         @JavascriptInterface
