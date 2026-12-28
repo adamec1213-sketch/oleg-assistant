@@ -274,12 +274,9 @@ public class MainActivity extends Activity {
     private void startWakeListener() {
         if (!wakeEnabled || !wakeForeground) return;
         if (listenMode != MODE_IDLE || ttsSpeaking || awaitingTtsStart) return;
-        if (hasBluetoothAudio()) {
-            beginVoiceAudio();
-            startWakeVad();
-        } else {
-            startRecognizer(MODE_WAKE);
-        }
+        // Always use the quiet level detector + transcription: no repeated Google SpeechRecognizer sessions and no blinking mic.
+        beginVoiceAudio();
+        startWakeVad();
     }
 
     private void startWakeVad() {

@@ -179,7 +179,9 @@ public class NotificationHelper {
                     long at = parseTime(t.optString("due_at"));
                     if (at > now - 60000L) {
                         int id = t.optInt("id");
-                        scheduleAlarmAt(ctx, "task", id, at);
+                        // Notify 15 minutes before a scheduled task.
+                        long notifyAt = Math.max(now + 1500L, at - 15 * 60_000L);
+                        scheduleAlarmAt(ctx, "task", id, notifyAt);
                         codes.add(requestCode("task", id));
                     }
                 }

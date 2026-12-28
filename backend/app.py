@@ -460,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_json(502, {"error": str(exc)})
             return
-        if parsed.path in ("/v1/check", "/v1/delete", "/v1/add"):
+        if parsed.path in ("/v1/check", "/v1/delete", "/v1/add", "/v1/update"):
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)
             try:
@@ -471,7 +471,27 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": "bad kind"})
                     return
                 with db_connect() as conn:
-                    if parsed.path == "/v1/add":
+                    if parsed.path == "/v1/update":
+                        item_id = int(body.get("id") or 0)
+                        if item_id <= 0 or kind not in ("tasks", "reminders"):
+                            self.send_json(400, {"error": "bad update"})
+                            return
+                        if kind == "tasks":
+                            due = body.get("due_at")
+                            due = str(due).strip() if due else None
+                            title = body.get("text")
+                            if title is not None:
+                                conn.execute("UPDATE tasks SET title=?, due_at=? WHERE id=?", (str(title).strip(), due, item_id))
+                            else:
+                                conn.execute("UPDATE tasks SET due_at=? WHERE id=?", (due, item_id))
+                        else:
+                            when = body.get("remind_at")
+                            when = str(when).strip() if when else None
+                            if not when:
+                                self.send_json(400, {"error": "remind_at required"})
+                                return
+                            conn.execute("UPDATE reminders SET remind_at=? WHERE id=?", (when, item_id))
+                    elif parsed.path == "/v1/add":
                         text = str(body.get("text") or "").strip()
                         if not text:
                             self.send_json(400, {"error": "empty text"})

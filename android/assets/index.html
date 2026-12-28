@@ -21,17 +21,25 @@
     color: var(--text); background: var(--bg); overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
-  /* Obsidian & Aurora background */
-  body::before {
-    content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
-    background:
-      radial-gradient(900px 520px at 8% -8%, rgba(108, 99, 255, .34), transparent 62%),
-      radial-gradient(760px 480px at 105% 12%, rgba(91, 214, 255, .20), transparent 60%),
-      radial-gradient(820px 560px at 50% 112%, rgba(139, 92, 246, .22), transparent 62%),
-      linear-gradient(180deg, #06080f 0%, #0a0f1e 48%, #070a14 100%);
-  }
+  /* Living aurora background */
+  body { background: #06080f; }
+  .bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: linear-gradient(180deg, #050711 0%, #090d1c 45%, #060913 100%); }
+  .bg i { position: absolute; border-radius: 50%; filter: blur(64px); opacity: .62; will-change: transform; }
+  .bg .b1 { width: 78vw; height: 78vw; left: -26vw; top: -22vh; background: radial-gradient(circle at 40% 40%, #6d4bff 0%, rgba(108,99,255,.45) 38%, transparent 70%); animation: drift1 19s ease-in-out infinite alternate; }
+  .bg .b2 { width: 70vw; height: 70vw; right: -28vw; top: 4vh; background: radial-gradient(circle at 50% 50%, #13b8ff 0%, rgba(34,211,238,.38) 40%, transparent 70%); animation: drift2 23s ease-in-out infinite alternate; }
+  .bg .b3 { width: 74vw; height: 74vw; left: -12vw; bottom: -32vh; background: radial-gradient(circle at 50% 50%, #c13bff 0%, rgba(236,72,153,.34) 42%, transparent 72%); animation: drift3 27s ease-in-out infinite alternate; }
+  .bg .b4 { width: 58vw; height: 58vw; right: -16vw; bottom: -18vh; background: radial-gradient(circle at 50% 50%, #ffb547 0%, rgba(245,158,11,.30) 40%, transparent 70%); opacity: .5; animation: drift4 31s ease-in-out infinite alternate; }
+  .bg .b5 { width: 46vw; height: 46vw; left: 28vw; top: 30vh; background: radial-gradient(circle at 50% 50%, #3b82f6 0%, rgba(59,130,246,.30) 45%, transparent 72%); opacity: .4; animation: drift5 21s ease-in-out infinite alternate; }
+  .bg .ring { position: absolute; width: 120vw; height: 120vw; left: -10vw; top: 18vh; border-radius: 50%; background: conic-gradient(from 0deg, rgba(108,99,255,.0), rgba(91,214,255,.16), rgba(236,72,153,.14), rgba(232,201,138,.12), rgba(108,99,255,0)); filter: blur(42px); opacity: .55; animation: spin 36s linear infinite; }
+  @keyframes drift1 { 0% { transform: translate3d(0,0,0) scale(1); } 100% { transform: translate3d(10vw,8vh,0) scale(1.14); } }
+  @keyframes drift2 { 0% { transform: translate3d(0,0,0) scale(1.05); } 100% { transform: translate3d(-9vw,12vh,0) scale(.92); } }
+  @keyframes drift3 { 0% { transform: translate3d(0,0,0) scale(.95); } 100% { transform: translate3d(12vw,-9vh,0) scale(1.14); } }
+  @keyframes drift4 { 0% { transform: translate3d(0,0,0) scale(1); } 100% { transform: translate3d(-11vw,-7vh,0) scale(1.18); } }
+  @keyframes drift5 { 0% { transform: translate3d(-6vw,4vh,0) scale(.9); } 100% { transform: translate3d(8vw,-6vh,0) scale(1.12); } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .bg i, .bg .ring { animation: none; } }
   body::after {
-    content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: .035;
+    content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: .04;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
   }
   #app { position: relative; z-index: 1; height: 100%; max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; }
@@ -199,8 +207,8 @@
   .voice-bar button { color: var(--muted); font-size: 12.5px; padding: 6px 8px; }
 
   /* Bottom nav */
-  .bottom { flex: 0 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 8px calc(8px + env(safe-area-inset-bottom)); background: rgba(9, 12, 22, .88); border-top: 1px solid var(--line); backdrop-filter: blur(18px); }
-  .nav-item { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 2px 5px; color: var(--muted2); font-size: 10.5px; font-weight: 700; border-radius: 14px; }
+  .bottom { flex: 0 0 auto; display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px 4px calc(8px + env(safe-area-inset-bottom)); background: rgba(9, 12, 22, .88); border-top: 1px solid var(--line); backdrop-filter: blur(18px); }
+  .nav-item { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 1px 5px; color: var(--muted2); font-size: 9.5px; font-weight: 700; border-radius: 14px; }
   .nav-item svg { width: 21px; height: 21px; }
   .nav-item.active { color: #fff; }
   .nav-item.active svg { filter: drop-shadow(0 0 8px rgba(108,99,255,.85)); color: #a9b6ff; }
@@ -244,6 +252,28 @@
   .doc-card span { display: block; font-size: 11.5px; color: var(--muted); line-height: 1.35; }
   .doc-card em { font-style: normal; display: inline-block; margin-top: 6px; font-size: 10.5px; font-weight: 700; color: var(--champ); background: rgba(232,201,138,.12); padding: 2px 7px; border-radius: 7px; }
 
+  /* Schedule (План дня) */
+  .plan-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .plan-bar .nav-day { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; background: rgba(255,255,255,.05); border: 1px solid var(--line); color: #dfe5fa; font-size: 18px; font-weight: 800; flex: 0 0 auto; }
+  .plan-date { flex: 1; text-align: center; }
+  .plan-date b { display: block; font-size: 18px; font-weight: 800; }
+  .plan-date span { font-size: 12px; color: var(--muted); }
+  .plan-chip { padding: 9px 12px; border-radius: 12px; background: rgba(108,99,255,.16); border: 1px solid rgba(108,99,255,.35); color: #cfd6ff; font-size: 12.5px; font-weight: 700; flex: 0 0 auto; }
+  .free-box { padding: 11px 13px; border-radius: 16px; background: rgba(91,214,255,.08); border: 1px solid rgba(91,214,255,.22); font-size: 12.5px; color: #cfeaff; line-height: 1.45; margin-bottom: 12px; }
+  .free-box b { color: #fff; }
+  .plan-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .plan-actions .btn { padding: 12px 10px; font-size: 13px; border-radius: 15px; }
+  .timeline { display: flex; flex-direction: column; gap: 0; }
+  .hour-row { display: grid; grid-template-columns: 50px 1fr; gap: 8px; min-height: 46px; border-top: 1px solid rgba(150,170,255,.07); padding: 5px 0; }
+  .hour-row.now-row { background: linear-gradient(90deg, rgba(108,99,255,.12), transparent 75%); border-radius: 12px; }
+  .hour-label { font-size: 11.5px; color: var(--muted2); font-weight: 700; padding-top: 8px; text-align: right; padding-right: 4px; font-variant-numeric: tabular-nums; }
+  .hour-row.now-row .hour-label { color: var(--ice); }
+  .hour-events { display: flex; flex-direction: column; gap: 6px; }
+  .hour-empty { height: 34px; }
+  .hour-row .item { padding: 9px 10px; border-radius: 14px; }
+  .hour-row .item-title { font-size: 13.5px; }
+  .plan-now-tag { font-size: 9.5px; font-weight: 800; color: var(--ice); background: rgba(91,214,255,.14); padding: 1px 6px; border-radius: 6px; margin-left: 4px; }
+
   /* Sheets */
   .sheet-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(3,5,10,.62); backdrop-filter: blur(4px); display: flex; align-items: flex-end; justify-content: center; }
   .sheet-backdrop.hidden { display: none; }
@@ -269,6 +299,7 @@
 </style>
 </head>
 <body>
+<div class="bg" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i><i class="b5"></i><span class="ring"></span></div>
 <div id="app">
   <header class="top">
     <div class="brand">
@@ -317,6 +348,15 @@
           </button>
         </form>
         <div class="composer-hint">Олег может ошибаться — важное перепроверяйте</div>
+      </div>
+    </main>
+
+    <!-- SCHEDULE -->
+    <main class="screen" id="screen-plan">
+      <div class="page">
+        <div class="page-title">Расписание</div>
+        <div class="page-sub">План дня по часам: задачи, напоминания, свободные окна. Олег поможет спланировать день.</div>
+        <div id="planBody"></div>
       </div>
     </main>
 
@@ -396,6 +436,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="M8 14h3M8 17.5h6"/></svg>
       <span>Сегодня</span>
     </button>
+    <button class="nav-item" data-screen="plan">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+      <span>План</span>
+    </button>
     <button class="nav-item" data-screen="chat">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5z"/></svg>
       <span>Чат</span>
@@ -406,7 +450,7 @@
     </button>
     <button class="nav-item" data-screen="docs">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>
-      <span>Документы</span>
+      <span>Файлы</span>
     </button>
     <button class="nav-item" data-screen="profile">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
@@ -471,6 +515,9 @@
   let currentScreen = 'today';
   let photoTyping = null;
   let addFormOpen = false;
+  let planDate = startOfDay(new Date());
+  let planAddOpen = false;
+  let planAddType = 'tasks';
 
   function newSessionId() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
   if (!sessionId) { sessionId = newSessionId(); localStorage.setItem('oleg_session', sessionId); }
@@ -511,7 +558,14 @@
   }
 
   // ---------- dates ----------
-  function parseDate(v) { if (!v) return null; const d = new Date(String(v)); return isNaN(d.getTime()) ? null : d; }
+  function parseDate(v) {
+    if (!v) return null;
+    const s = String(v).trim();
+    let d;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) { const p = s.split('-'); d = new Date(+p[0], +p[1] - 1, +p[2], 9, 0, 0); }
+    else d = new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+  }
   function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
   function dayKey(v) {
     const d = parseDate(v); if (!d) return 'none';
@@ -564,7 +618,7 @@
     updateProfileServer();
   }
   function updateProfileServer() { const el = $('#profileServer'); if (el) el.textContent = backend; }
-  function renderAll() { renderToday(); renderChat(); renderTasks(); renderNotifications(); updateProfileServer(); }
+  function renderAll() { renderToday(); renderChat(); renderTasks(); renderNotifications(); if (currentScreen === 'plan') renderPlan(); updateProfileServer(); }
 
   // ---------- navigation ----------
   function showScreen(name) {
@@ -572,6 +626,7 @@
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'screen-' + name));
     document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.screen === name));
     if (name === 'today') renderToday();
+    if (name === 'plan') renderPlan();
     if (name === 'tasks') renderTasks();
     if (name === 'chat') setTimeout(scrollChat, 60);
   }
@@ -658,7 +713,12 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1-1.7A1.5 1.5 0 0 1 10 3.6h4a1.5 1.5 0 0 1 1.3.7l1 1.7h1.2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.2"/></svg>
           Снять фото
         </button>
-      </div>`;
+      </div>
+      <button class="card" id="todayPlan" style="width:100%;text-align:left;display:flex;align-items:center;gap:12px;color:var(--text)">
+        <div class="r-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></div>
+        <div style="flex:1"><div class="r-title">Расписание дня</div><div class="r-sub">План по часам, свободные окна и «Спланировать день»</div></div>
+        <span class="chev">›</span>
+      </button>`;
 
     html += `<div class="card"><div class="card-head"><div class="card-title"><span class="ico">📌</span>На сегодня</div><button class="card-link" data-goto="tasks">Все дела →</button></div>`;
     if (!todayItems.length) html += `<div class="empty" style="padding:8px 0 2px">На сегодня задач и напоминаний нет</div>`;
@@ -698,6 +758,162 @@
     }));
     const tv = $('#todayVoice'); if (tv) tv.addEventListener('click', () => { showScreen('chat'); setTimeout(startVoice, 150); });
     const tp = $('#todayPhoto'); if (tp) tp.addEventListener('click', () => { showScreen('chat'); setTimeout(() => askWithPhoto('Что на фото? Опиши, что это, и дай совет.'), 150); });
+    const pl = $('#todayPlan'); if (pl) pl.addEventListener('click', () => showScreen('plan'));
+  }
+
+  // ---------- SCHEDULE (План дня) ----------
+  function sameDay(a, b) { return a && b && a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
+  function isDateOnly(v) { return v && /^\d{4}-\d{2}-\d{2}$/.test(String(v).trim()); }
+  function planTitle(d) {
+    const today = startOfDay(new Date()); const diff = Math.round((startOfDay(d) - today) / 86400000);
+    if (diff === 0) return 'Сегодня'; if (diff === 1) return 'Завтра'; if (diff === -1) return 'Вчера';
+    return d.toLocaleDateString('ru-RU', { weekday: 'long' });
+  }
+  function planEvents(day) {
+    const active = [], done = [];
+    (state.tasks || []).forEach(t => {
+      const d = parseDate(t.due_at);
+      if (d && sameDay(d, day)) (t.done ? done : active).push({ kind: 'tasks', id: t.id, title: t.title, at: d, type: 'задача', hasTime: !isDateOnly(t.due_at) });
+    });
+    (state.reminders || []).forEach(r => {
+      const d = parseDate(r.remind_at);
+      if (d && sameDay(d, day)) (r.done ? done : active).push({ kind: 'reminders', id: r.id, title: r.text, at: d, type: 'напоминание', hasTime: true });
+    });
+    active.sort((a, b) => a.at - b.at);
+    return { active, done };
+  }
+  function freeWindows(active) {
+    const occupied = new Set(active.map(e => e.at.getHours()));
+    const parts = []; let start = null;
+    for (let h = 9; h <= 20; h++) {
+      if (!occupied.has(h)) { if (start === null) start = h; }
+      else if (start !== null) { parts.push([start, h]); start = null; }
+    }
+    if (start !== null) parts.push([start, 21]);
+    return parts.map(([a, b]) => String(a).padStart(2, '0') + ':00–' + String(b).padStart(2, '0'));
+  }
+  function renderPlan() {
+    const box = $('#planBody'); if (!box) return;
+    const day = planDate, isToday = sameDay(day, new Date());
+    const ev = planEvents(day);
+    const windows = freeWindows(ev.active);
+    const unscheduled = (state.tasks || []).filter(t => !t.done && !t.due_at);
+    const dateOnly = (state.tasks || []).filter(t => !t.done && isDateOnly(t.due_at) && sameDay(parseDate(t.due_at), day));
+
+    let html = `<div class="plan-bar">
+      <button class="nav-day" id="planPrev" aria-label="Предыдущий день">‹</button>
+      <div class="plan-date"><b>${esc(planTitle(day))}</b><span>${esc(day.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }))}</span></div>
+      <button class="nav-day" id="planNext" aria-label="Следующий день">›</button>
+      ${!isToday ? '<button class="plan-chip" id="planToday">Сегодня</button>' : ''}
+    </div>`;
+    html += `<div class="free-box">${windows.length ? `<b>Свободные окна:</b> ${windows.join(', ')}` : '<b>Свободных окон почти нет</b> — день плотный'}<br>Событий: ${ev.active.length}${unscheduled.length ? ` · без времени: ${unscheduled.length}` : ''}</div>`;
+    html += `<div class="plan-actions">
+      <button class="btn btn-primary" id="planAuto">✨ Спланировать день</button>
+      <button class="btn btn-soft" id="planAddBtn">＋ Добавить</button>
+    </div>`;
+    if (planAddOpen) {
+      const defTime = isToday ? String(Math.min(21, new Date().getHours() + 1)).padStart(2, '0') + ':00' : '10:00';
+      html += `<div class="add-form show" id="planAddForm" style="margin-bottom:12px">
+        <input id="planText" placeholder="${planAddType === 'tasks' ? 'Что сделать?' : 'О чём напомнить?'}" autocomplete="off">
+        <div class="form-row">
+          <select id="planType"><option value="tasks" ${planAddType === 'tasks' ? 'selected' : ''}>Задача</option><option value="reminders" ${planAddType === 'reminders' ? 'selected' : ''}>Напоминание</option></select>
+          <input id="planTime" type="time" value="${defTime}">
+        </div>
+        <div class="form-row"><button class="btn btn-soft" id="planCancel">Отмена</button><button class="btn btn-primary" id="planSave">Добавить</button></div>
+      </div>`;
+    }
+
+    if (ev.active.length) {
+      const hours = ev.active.map(e => e.at.getHours());
+      const startH = Math.min(7, ...hours), endH = Math.max(22, ...hours);
+      const nowH = new Date().getHours();
+      html += '<div class="timeline">';
+      for (let h = startH; h <= endH; h++) {
+        const items = ev.active.filter(e => e.at.getHours() === h);
+        const isNow = isToday && h === nowH;
+        html += `<div class="hour-row ${isNow ? 'now-row' : ''}"><div class="hour-label">${String(h).padStart(2, '0')}:00${isNow ? '<br><span class="plan-now-tag">сейчас</span>' : ''}</div><div class="hour-events">`;
+        if (!items.length) html += '<div class="hour-empty"></div>';
+        else items.forEach(e => {
+          const time = e.at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+          const meta = `<span class="tag ${e.kind === 'reminders' ? 'champ' : ''}">${time}</span><span>${e.type}</span>`;
+          html += itemRow(e.kind, e.id, e.title, meta, false);
+        });
+        html += '</div></div>';
+      }
+      html += '</div>';
+    } else {
+      html += `<div class="card" style="margin-top:4px"><div class="empty" style="padding:10px 4px"><div class="big">🗓️</div><b>На этот день пока ничего не запланировано</b><p>Нажмите «Добавить» или «Спланировать день» — Олег расставит задачи по свободным часам.</p></div></div>`;
+    }
+
+    if (unscheduled.length || dateOnly.length) {
+      html += `<div class="card" style="margin-top:12px"><div class="card-head"><div class="card-title"><span class="ico">🕓</span>Без времени</div></div><div class="list">`;
+      unscheduled.forEach(t => { html += itemRow('tasks', t.id, t.title, '<span>задача без срока</span>', false); });
+      dateOnly.forEach(t => { html += itemRow('tasks', t.id, t.title, '<span>на этот день, время не задано</span>', false); });
+      html += '</div></div>';
+    }
+
+    if (ev.done.length) {
+      html += `<div class="day-head">Выполнено</div><div class="list">`;
+      ev.done.forEach(e => { html += itemRow(e.kind, e.id, e.title, `<span>${e.type}</span>`, true); });
+      html += '</div>';
+    }
+    box.innerHTML = html;
+    wireItems(box);
+
+    $('#planPrev').addEventListener('click', () => { planDate = new Date(planDate.getFullYear(), planDate.getMonth(), planDate.getDate() - 1); planAddOpen = false; renderPlan(); });
+    $('#planNext').addEventListener('click', () => { planDate = new Date(planDate.getFullYear(), planDate.getMonth(), planDate.getDate() + 1); planAddOpen = false; renderPlan(); });
+    const pt = $('#planToday'); if (pt) pt.addEventListener('click', () => { planDate = startOfDay(new Date()); planAddOpen = false; renderPlan(); });
+    $('#planAuto').addEventListener('click', autoPlanDay);
+    $('#planAddBtn').addEventListener('click', () => { planAddOpen = !planAddOpen; renderPlan(); });
+    if (planAddOpen) {
+      const typeSel = $('#planType');
+      if (typeSel) typeSel.addEventListener('change', () => { planAddType = typeSel.value; const t = $('#planText'); if (t) t.placeholder = planAddType === 'tasks' ? 'Что сделать?' : 'О чём напомнить?'; });
+      $('#planCancel').addEventListener('click', () => { planAddOpen = false; renderPlan(); });
+      $('#planSave').addEventListener('click', async () => {
+        const text = ($('#planText').value || '').trim();
+        if (!text) { toast('Введите текст'); return; }
+        const timeVal = $('#planTime').value || '10:00';
+        const parts = timeVal.split(':');
+        const when = new Date(planDate.getFullYear(), planDate.getMonth(), planDate.getDate(), parseInt(parts[0] || '10', 10), parseInt(parts[1] || '0', 10), 0, 0);
+        const kind = ($('#planType').value || 'tasks');
+        const body = { kind, text, session_id: sessionId };
+        if (kind === 'tasks') body.due_at = when.toISOString(); else body.remind_at = when.toISOString();
+        try {
+          state = await api('/v1/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+          planAddOpen = false; renderAll(); syncNotifications(); toast('Добавлено на ' + timeVal + ' ✓');
+        } catch (e) { toast('Не удалось добавить: ' + e.message); }
+      });
+    }
+  }
+
+  async function autoPlanDay() {
+    const day = planDate, isToday = sameDay(day, new Date());
+    const ev = planEvents(day);
+    const occupied = new Set(ev.active.filter(e => e.hasTime).map(e => e.at.getHours()));
+    const candidates = [];
+    const todayStart = startOfDay(new Date());
+    (state.tasks || []).forEach(t => {
+      if (t.done) return;
+      const d = parseDate(t.due_at);
+      if (!t.due_at) { if (isToday) candidates.push(t); return; }
+      if (isDateOnly(t.due_at) && sameDay(d, day)) { candidates.push(t); return; }
+      if (isToday && d && d < todayStart) candidates.push(t);
+    });
+    let startH = 9;
+    if (isToday) startH = Math.max(9, new Date().getHours() + (new Date().getMinutes() > 0 ? 1 : 0));
+    let count = 0;
+    for (const t of candidates) {
+      let slot = -1;
+      for (let h = startH; h <= 20; h++) { if (!occupied.has(h)) { slot = h; break; } }
+      if (slot === -1) break;
+      const when = new Date(day.getFullYear(), day.getMonth(), day.getDate(), slot, 0, 0, 0).toISOString();
+      try {
+        state = await api('/v1/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'tasks', id: t.id, due_at: when, session_id: sessionId }) });
+        occupied.add(slot); count++;
+      } catch (e) { toast('Ошибка планирования: ' + e.message); break; }
+    }
+    renderAll(); syncNotifications();
+    if (count) toast('Запланировано задач: ' + count + ' ✓'); else toast('Нечего планировать — всё уже стоит по времени');
   }
 
   // ---------- TASKS ----------
